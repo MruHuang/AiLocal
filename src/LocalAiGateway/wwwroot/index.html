@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AiLocal 本地 AI</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="對話清單">
+      <button type="button" class="btn primary block" id="btnNewChat">＋ 新對話</button>
+      <ul class="chat-list" id="chatList"></ul>
+      <div class="sidebar-footer">
+        <div class="status" id="statusText" role="status" aria-live="polite">連線中…</div>
+        <button type="button" class="btn block" id="btnSettings">⚙ 設定</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <button type="button" class="btn icon" id="btnToggleSidebar" aria-label="切換對話清單">☰</button>
+        <label for="selModel" class="sr-only">模型</label>
+        <select id="selModel" title="選擇模型"></select>
+        <label for="selPreset" class="sr-only">角色</label>
+        <select id="selPreset" title="系統提示（角色）">
+          <option value="dotnet">.NET / C# 專家</option>
+          <option value="web">網頁前端 (HTML/JS/CSS) 專家</option>
+          <option value="sql">SQL / 資料庫專家</option>
+          <option value="general">一般中文助理</option>
+          <option value="custom">自訂…</option>
+        </select>
+        <span class="loaded" id="loadedInfo" title="目前載入到 GPU 的模型"></span>
+      </header>
+
+      <section class="messages" id="messages" aria-live="polite" aria-label="對話內容"></section>
+
+      <form class="composer" id="composer">
+        <div class="attachments" id="attachments"></div>
+        <label for="txtInput" class="sr-only">輸入訊息</label>
+        <textarea id="txtInput" rows="3" placeholder="輸入問題，Enter 送出，Shift+Enter 換行。可貼上程式碼或附加檔案。"></textarea>
+        <div class="composer-actions">
+          <label class="btn" for="fileInput">📎 附加檔案</label>
+          <input type="file" id="fileInput" multiple hidden>
+          <span class="spacer"></span>
+          <button type="button" class="btn danger" id="btnStop" hidden>■ 停止</button>
+          <button type="submit" class="btn primary" id="btnSend">送出</button>
+        </div>
+      </form>
+    </main>
+  </div>
+
+  <dialog id="dlgSettings" aria-labelledby="dlgTitle">
+    <form method="dialog" id="settingsForm">
+      <h2 id="dlgTitle">設定</h2>
+      <label>伺服器位址（留空 = 目前網址）
+        <input type="text" id="setServer" placeholder="http://192.168.1.10:8686">
+      </label>
+      <label>API Key（在伺服器本機使用可留空）
+        <input type="password" id="setKey" autocomplete="off">
+      </label>
+      <label>Temperature（越低越穩定，寫程式建議 0.2）
+        <input type="number" id="setTemp" min="0" max="2" step="0.1">
+      </label>
+      <label>自訂系統提示（選「自訂…」時使用）
+        <textarea id="setCustomPrompt" rows="4"></textarea>
+      </label>
+      <div class="dlg-actions">
+        <button type="button" class="btn" id="btnCancelSettings">取消</button>
+        <button type="submit" class="btn primary" id="btnSaveSettings">儲存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

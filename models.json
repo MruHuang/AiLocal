@@ -1,0 +1,13 @@
+{
+  "_說明": "enabled=true 會在安裝時下載；minRamGB 為系統記憶體下限（顯示記憶體 12GB 放不下時會借用系統記憶體）；sizeGB 為約略下載大小",
+  "models": [
+    { "name": "qwen2.5-coder:14b",       "enabled": true,  "minRamGB": 16, "sizeGB": 9.0,  "use": "主力：.NET / 網頁程式 + 中文問答（完全放進 GPU，速度最快）" },
+    { "name": "qwen2.5-coder:1.5b-base", "enabled": true,  "minRamGB": 8,  "sizeGB": 1.0,  "use": "VS Code 打字時的自動補完（FIM）" },
+    { "name": "nomic-embed-text",        "enabled": true,  "minRamGB": 8,  "sizeGB": 0.3,  "use": "VS Code 專案程式碼索引（@codebase）" },
+    { "name": "qwen3:14b",               "enabled": true,  "minRamGB": 16, "sizeGB": 9.3,  "use": "一般中文問答、文件撰寫，可開啟思考模式" },
+    { "name": "qwen3-coder:30b",         "enabled": true,  "minRamGB": 32, "sizeGB": 19.0, "use": "品質最高的程式模型（MoE，部分放系統記憶體，速度中等）" },
+    { "name": "gpt-oss:20b",             "enabled": true,  "minRamGB": 24, "sizeGB": 14.0, "use": "OpenAI 開源模型，推理能力強" },
+    { "name": "deepseek-r1:14b",         "enabled": true,  "minRamGB": 16, "sizeGB": 9.0,  "use": "DeepSeek R1 蒸餾版，會先思考再回答，適合除錯與演算法" },
+    { "name": "llama3.1:8b",             "enabled": true,  "minRamGB": 16, "sizeGB": 4.9,  "use": "Meta Llama，英文為主，中文較弱（備用）" }
+  ]
+}

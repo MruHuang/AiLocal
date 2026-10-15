@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <title>AiLocal JS 範例</title>
+  <style>
+    body { font-family: "Microsoft JhengHei", sans-serif; max-width: 800px; margin: 24px auto; padding: 0 16px; }
+    label { display: block; margin-top: 8px; }
+    input, select, textarea { width: 100%; padding: 6px; box-sizing: border-box; }
+    #output { white-space: pre-wrap; background: #f4f4f4; padding: 12px; min-height: 120px; margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <h1>AiLocal JS 呼叫範例</h1>
+  <label for="server">伺服器</label>
+  <input id="server" value="http://localhost:8686">
+  <label for="apiKey">API Key</label>
+  <input id="apiKey" type="password">
+  <button type="button" id="btnLoad">載入模型</button>
+  <label for="model">模型</label>
+  <select id="model"></select>
+  <label for="question">問題</label>
+  <textarea id="question" rows="3">用 jQuery 寫一個表單送出前的必填欄位驗證</textarea>
+  <button type="button" id="btnAsk">送出</button>
+  <div id="output" aria-live="polite"></div>
+
+  <script src="ailocal-client.js"></script>
+  <script>
+    (function () {
+      function $(id) { return document.getElementById(id); }
+      function client() {
+        return AiLocalClient.create({ server: $('server').value, apiKey: $('apiKey').value });
+      }
+      $('btnLoad').addEventListener('click', function () {
+        client().listModels().then(function (names) {
+          $('model').innerHTML = names.map(function (n) { return '<option>' + n + '</option>'; }).join('');
+        }).catch(function (e) { $('output').textContent = e.message; });
+      });
+      $('btnAsk').addEventListener('click', function () {
+        $('output').textContent = '';
+        client().chat({
+          model: $('model').value,
+          messages: [
+            { role: 'system', content: '請用繁體中文回答。' },
+            { role: 'user', content: $('question').value }
+          ],
+          onToken: function (t) { $('output').textContent += t; }
+        }).catch(function (e) { $('output').textContent += '\n錯誤：' + e.message; });
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+bin/
+obj/
+dist/
+logs/
+*.user
+.vs/
+appsettings.Production.json
+API_KEY.txt
