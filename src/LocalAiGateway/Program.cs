@@ -208,6 +208,8 @@ public class AuthGuard(GatewayOptions options)
         var key = ExtractKey(ctx.Request);
         if (key is not null && options.ApiKeys.Any(k => FixedEquals(k, key))) return AuthResult.Ok;
 
+        // 沒帶 Key 不算猜測（網頁尚未設定 Key 時會連續送出多個請求），只有帶錯 Key 才計入鎖定次數
+        if (key is null) return AuthResult.Invalid;
         _failures.AddOrUpdate(ip, _ => (1, DateTime.UtcNow), (_, old) => (old.Count + 1, old.First));
         return AuthResult.Invalid;
     }

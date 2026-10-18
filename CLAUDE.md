@@ -51,5 +51,6 @@ Invoke-RestMethod http://127.0.0.1:11434/api/tags | % models | select name
 - 用一般權限執行 `Get-ScheduledTask AiLocal-Ollama` 會顯示找不到，因為那是 SYSTEM 層級的排程工作，不代表沒建立
 - Ollama 下載模型時會先預留完整大小的 `-partial` 檔案，所以從檔案大小看不出進度；要看下載進度，請改量網路流量
 - `install.log` 裡 Ollama 剛啟動時出現的「作業已逾時」是重試過程，不是錯誤
+- 只有 loopback（localhost / 127.0.0.1）算本機；在伺服器上開 `http://192.168.x.x:8686` 也需要 API Key。帶錯 Key 10 次會鎖定該 IP 15 分鐘（鎖定紀錄存在記憶體，重啟服務就會清除）；2026-10-18 已修正成沒帶 Key 不計入
 - `API_KEY.txt` 和 `appsettings.Production.json` 只有系統管理員和 SYSTEM 能讀取；從本機連線（localhost）不需要 API Key
 - 使用者以繁體中文溝通
