@@ -14,4 +14,9 @@
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="8.0.1" />
   </ItemGroup>
 
+  <!-- 教學頁讓其他電腦直接從閘道下載 VS Code 設定腳本 -->
+  <ItemGroup>
+    <Content Include="..\..\scripts\setup-vscode.ps1" Link="setup-vscode.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

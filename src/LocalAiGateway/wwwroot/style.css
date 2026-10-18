@@ -68,6 +68,7 @@ select { max-width: 260px; }
 .btn.danger { color: var(--danger); border-color: var(--danger); }
 .btn.block { width: 100%; }
 .btn.icon { padding: 4px 10px; }
+.guide-link { display: block; text-align: center; text-decoration: none; }
 .btn:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 1px;
 }

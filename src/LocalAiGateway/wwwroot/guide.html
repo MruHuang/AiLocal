@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VS Code 連線教學 - AiLocal</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    html, body { height: auto; }
+    .guide { max-width: 860px; margin: 0 auto; padding: 24px 16px 64px; line-height: 1.7; }
+    .guide h1 { font-size: 24px; margin: 0 0 4px; }
+    .guide h2 { font-size: 19px; margin: 32px 0 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+    .guide h3 { font-size: 16px; margin: 20px 0 6px; }
+    .guide .lead { color: var(--muted); margin: 0 0 16px; }
+    .guide a { color: var(--accent); }
+    .back { display: inline-block; margin-bottom: 16px; text-decoration: none; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin: 12px 0; }
+    .card label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; margin-bottom: 10px; }
+    .card input { width: 100%; }
+    .note { font-size: 13px; color: var(--muted); }
+    .warn { border-left: 3px solid #d29922; padding: 6px 12px; background: var(--panel); border-radius: 0 6px 6px 0; }
+    .steps { padding-left: 22px; }
+    .steps li { margin: 6px 0; }
+    pre.cmd {
+      position: relative; background: var(--code-bg); color: #e6edf3; padding: 12px 70px 12px 12px;
+      border-radius: 8px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; margin: 8px 0;
+    }
+    pre.cmd code, .guide code { font-family: Consolas, "Cascadia Code", monospace; font-size: 13px; }
+    .guide :not(pre) > code { background: var(--user-bg); padding: 1px 5px; border-radius: 4px; }
+    table { border-collapse: collapse; width: 100%; margin: 8px 0; }
+    th, td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; }
+    th { background: var(--panel); }
+    .addr-list { margin: 4px 0 0; padding-left: 20px; }
+  </style>
+</head>
+<body>
+  <div class="guide">
+    <a class="btn back" href="./">← 回到聊天</a>
+    <h1>VS Code 連線教學</h1>
+    <p class="lead">讓其他電腦的 VS Code 透過 Continue 擴充使用這台伺服器的模型：側欄對話、選取程式碼修改、打字自動補完。</p>
+
+    <h2>事前準備</h2>
+    <ul>
+      <li>那台電腦已安裝 <a href="https://code.visualstudio.com/" target="_blank" rel="noopener">VS Code</a>。</li>
+      <li>兩台電腦在<b>同一個區網</b>（同一台路由器 / Wi-Fi）；在外面的話請用 Tailscale，位址改成 <code>100.x.x.x</code>。</li>
+      <li>一組 API Key（<code>sk-local-…</code>），向伺服器管理者索取。每台電腦建議用不同的 Key，之後可以個別停用。</li>
+      <li>先在那台電腦用瀏覽器開啟下面的伺服器位址，看得到這個網站就代表連得到。</li>
+    </ul>
+
+    <div class="card">
+      <label>伺服器位址（其他電腦要連的網址）
+        <input type="text" id="server" spellcheck="false">
+      </label>
+      <div id="addrHint" class="note"></div>
+      <label style="margin-top:10px">API Key（只用來產生下面的指令，不會送出）
+        <input type="text" id="key" spellcheck="false" autocomplete="off" placeholder="sk-local-…（留空則執行時再輸入）">
+      </label>
+    </div>
+
+    <h2>方法一：一行指令自動設定（Windows，建議）</h2>
+    <ol class="steps">
+      <li>在<b>要使用的那台電腦</b>按 <kbd>Win</kbd> 鍵，搜尋並開啟「<b>Windows PowerShell</b>」（不需要系統管理員）。</li>
+      <li>複製下面的指令，在 PowerShell 視窗按<b>滑鼠右鍵</b>貼上，再按 <kbd>Enter</kbd>：
+        <pre class="cmd"><code id="oneLiner"></code><button type="button" class="copy-btn" data-copy="oneLiner">複製</button></pre>
+      </li>
+      <li>看到下面三行 <code>[OK]</code> 就是成功：
+        <pre class="cmd"><code>[OK] 連線成功，伺服器上有 N 個模型
+[OK] 已寫入 C:\Users\你\.continue\config.yaml
+[OK] 已安裝 VS Code 擴充：Continue</code></pre>
+      </li>
+      <li><b>關閉並重新開啟 VS Code</b>，點左側欄的 <b>Continue</b> 圖示，上方下拉選單選模型即可開始對話。</li>
+    </ol>
+    <p class="note">這個指令會從伺服器下載 <a href="setup-vscode.ps1" target="_blank">setup-vscode.ps1</a> 並執行：讀取模型清單、寫入 Continue 設定（舊設定會備份成 <code>config.yaml.bak-日期</code>）、安裝 Continue 擴充。重新執行一次即可更新模型清單或更換 Key。</p>
+    <p class="note">也可以下載專案後雙擊 <code>scripts\setup-vscode.cmd</code>，依提示輸入伺服器位址與 API Key，效果相同。</p>
+
+    <h2>方法二：手動設定（Mac / Linux 或不想執行腳本）</h2>
+    <ol class="steps">
+      <li>在 VS Code 左側「延伸模組」搜尋 <b>Continue</b> 並安裝。</li>
+      <li>開啟設定檔：Windows 為 <code>%USERPROFILE%\.continue\config.yaml</code>，Mac / Linux 為 <code>~/.continue/config.yaml</code>（沒有就新建）。</li>
+      <li>內容換成下面這段，存檔後重新開啟 VS Code：
+        <pre class="cmd"><code id="yaml"></code><button type="button" class="copy-btn" data-copy="yaml">複製</button></pre>
+      </li>
+    </ol>
+    <p class="note">要加其他模型時，複製一段 <code>- name:</code> 區塊並改 <code>name</code> 與 <code>model</code>；目前伺服器上的模型：<span id="modelList">（讀取中…）</span></p>
+
+    <h2>使用方式</h2>
+    <table>
+      <tr><th>操作</th><th>功能</th></tr>
+      <tr><td>左側欄 Continue 圖示</td><td>開啟對話視窗，上方下拉選單切換模型</td></tr>
+      <tr><td>選取程式碼後按 <kbd>Ctrl</kbd>+<kbd>L</kbd></td><td>把程式碼帶入對話詢問</td></tr>
+      <tr><td>選取程式碼後按 <kbd>Ctrl</kbd>+<kbd>I</kbd></td><td>直接要求 AI 修改這段程式</td></tr>
+      <tr><td>打字時</td><td>自動出現灰色補完建議，按 <kbd>Tab</kbd> 接受</td></tr>
+      <tr><td>對話中輸入 <code>@codebase</code></td><td>詢問整個專案的程式碼（第一次會花時間建立索引）</td></tr>
+    </table>
+    <p class="note">建議模型：寫程式用 <code>qwen2.5-coder:14b</code>（最快）；一般問答用 <code>qwen3:14b</code>；除錯、演算法用 <code>deepseek-r1:14b</code>。第一次使用某個模型要等十幾秒載入。</p>
+
+    <h2>疑難排解</h2>
+    <table>
+      <tr><th>狀況</th><th>處理方式</th></tr>
+      <tr><td>出現「無法連線」</td><td>先用瀏覽器開伺服器位址確認連得到；確認兩台在同一個區網、位址與連接埠 <code>8686</code> 正確。</td></tr>
+      <tr><td>401 未經授權</td><td>API Key 錯誤或沒填，重新執行方法一或檢查 <code>config.yaml</code> 的 <code>apiKey</code>。</td></tr>
+      <tr><td>「嘗試次數過多」/ 429</td><td>同一台電腦帶錯 Key 10 次會被鎖 15 分鐘，請確認 Key 後稍候再試。</td></tr>
+      <tr><td>對話沒反應很久</td><td>模型第一次載入需要時間；較大的模型（gpt-oss:20b）會比較慢。</td></tr>
+      <tr><td>沒有自動補完</td><td>確認 VS Code 右下角 Continue 狀態列沒有關閉自動補完，並已重新開啟 VS Code。</td></tr>
+      <tr><td>PowerShell 顯示「無法辨識 irm」</td><td>請使用 Windows 內建的「Windows PowerShell」，不要用「命令提示字元 (cmd)」。</td></tr>
+    </table>
+
+    <div class="warn note">
+      <b>安全提醒：</b>API Key 會以明碼存在那台電腦的 <code>config.yaml</code>。電腦不再使用、或 Key 外流時，請伺服器管理者從 <code>C:\AiLocal\gateway\appsettings.Production.json</code> 刪除該組 Key 並重新啟動服務。
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+      var serverEl = document.getElementById('server');
+      var keyEl = document.getElementById('key');
+      var hintEl = document.getElementById('addrHint');
+      var models = [];
+      var isLocalPage = /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(location.hostname);
+
+      var saved = {};
+      try { saved = JSON.parse(localStorage.getItem('ailocal.settings') || '{}') || {}; } catch (e) { saved = {}; }
+      if (saved.apiKey) keyEl.value = saved.apiKey;
+      serverEl.value = location.origin;
+
+      function server() { return (serverEl.value.trim() || location.origin).replace(/\/+$/, ''); }
+      function psQuote(s) { return "'" + s.replace(/'/g, "''") + "'"; }
+
+      function render() {
+        var s = server();
+        var key = keyEl.value.trim();
+        var cmd = '& ([scriptblock]::Create((irm ' + psQuote(s + '/setup-vscode.ps1') + '))) -Server ' + psQuote(s);
+        if (key) cmd += ' -ApiKey ' + psQuote(key);
+        document.getElementById('oneLiner').textContent = cmd;
+
+        var k = key || 'sk-local-貼上你的Key';
+        var main = models.filter(function (m) { return !/embed|-base/.test(m); });
+        if (!main.length) main = ['qwen2.5-coder:14b', 'qwen3:14b'];
+        main.sort(function (a, b) { return (b.indexOf('qwen2.5-coder:14b') === 0) - (a.indexOf('qwen2.5-coder:14b') === 0); });
+        function block(name, model, roles, extra) {
+          return '  - name: "' + name + '"\n' +
+                 '    provider: ollama\n' +
+                 '    model: "' + model + '"\n' +
+                 '    apiBase: "' + s + '/"\n' +
+                 '    apiKey: "' + k + '"\n' +
+                 '    roles: [' + roles + ']\n' +
+                 '    requestOptions:\n' +
+                 '      timeout: 600\n' +
+                 '      headers:\n' +
+                 '        Authorization: "Bearer ' + k + '"\n' + (extra || '');
+        }
+        var chatExtra = '    defaultCompletionOptions:\n      contextLength: 16384\n      temperature: 0.2\n';
+        var yaml = 'name: AiLocal\nversion: 1.0.0\nschema: v1\nmodels:\n' +
+          main.slice(0, 2).map(function (m) { return block(m, m, 'chat, edit, apply', chatExtra); }).join('') +
+          block('自動補完', 'qwen2.5-coder:1.5b-base', 'autocomplete') +
+          block('程式碼索引', 'nomic-embed-text', 'embed') +
+          'context:\n  - provider: code\n  - provider: diff\n  - provider: currentFile\n  - provider: open\n' +
+          '  - provider: terminal\n  - provider: problems\n  - provider: folder\n  - provider: codebase\n' +
+          'rules:\n  - 請一律使用繁體中文回答，程式碼註解也使用繁體中文。\n';
+        document.getElementById('yaml').textContent = yaml;
+      }
+
+      function authHeaders() {
+        var h = {};
+        var key = keyEl.value.trim();
+        if (key) h.Authorization = 'Bearer ' + key;
+        return h;
+      }
+
+      function loadInfo() {
+        fetch('gateway/info', { headers: authHeaders() }).then(function (r) { return r.ok ? r.json() : null; }).then(function (info) {
+          var port = location.port || (location.protocol === 'https:' ? '443' : '80');
+          var addrs = (info && info.lanAddresses || []).map(function (ip) { return location.protocol + '//' + ip + ':' + port; });
+          if (isLocalPage && addrs.length) {
+            var lan = addrs.filter(function (a) { return /\/\/(192\.168|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a); });
+            serverEl.value = (lan[0] || addrs[0]);
+            hintEl.innerHTML = '你目前是在伺服器本機開啟（localhost），其他電腦不能用 localhost，已自動換成區網位址。這台伺服器的位址：';
+            var ul = document.createElement('ul');
+            ul.className = 'addr-list';
+            addrs.forEach(function (a) { var li = document.createElement('li'); li.textContent = a; ul.appendChild(li); });
+            hintEl.appendChild(ul);
+            var tip = document.createElement('div');
+            tip.textContent = '有多個位址時，選跟那台電腦同網段的（通常是 192.168.x.x）；100.x.x.x 是 Tailscale。';
+            hintEl.appendChild(tip);
+          } else if (isLocalPage) {
+            hintEl.textContent = '你目前是在伺服器本機開啟（localhost），其他電腦不能用 localhost，請改成伺服器的區網 IP，例如 http://192.168.x.x:8686。';
+          } else {
+            hintEl.textContent = '已帶入你目前開啟這個網站用的位址。';
+          }
+          render();
+        }).catch(function () { render(); });
+
+        fetch('v1/models', { headers: authHeaders() }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+          models = d && d.data ? d.data.map(function (m) { return m.id; }) : [];
+          document.getElementById('modelList').textContent = models.length ? models.join('、') : '（需要 API Key 才能讀取）';
+          render();
+        }).catch(function () { document.getElementById('modelList').textContent = '（讀取失敗）'; });
+      }
+
+      serverEl.addEventListener('input', render);
+      keyEl.addEventListener('input', render);
+      keyEl.addEventListener('change', loadInfo);
+
+      document.querySelectorAll('[data-copy]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var text = document.getElementById(btn.getAttribute('data-copy')).textContent;
+          function done() { btn.textContent = '已複製'; setTimeout(function () { btn.textContent = '複製'; }, 1500); }
+          if (navigator.clipboard && window.isSecureContext) {
+            navigator.clipboard.writeText(text).then(done);
+          } else {
+            var ta = document.createElement('textarea');
+            ta.value = text; document.body.appendChild(ta); ta.select();
+            try { document.execCommand('copy'); done(); } catch (e) { /* 無法複製時請手動選取 */ }
+            document.body.removeChild(ta);
+          }
+        });
+      });
+
+      render();
+      loadInfo();
+    })();
+  </script>
+</body>
+</html>

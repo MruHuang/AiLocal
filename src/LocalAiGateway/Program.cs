@@ -48,6 +48,15 @@ app.UseCors();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
+// 教學頁的一行指令從這裡下載 VS Code 設定腳本（不需 API Key，腳本不含機密）。
+// 去掉檔案開頭的 BOM，否則 [scriptblock]::Create 會因 param() 不在第一行而失敗；
+// 標明 charset=utf-8，否則 PowerShell 5.1 會把中文讀成亂碼
+app.MapGet("/setup-vscode.ps1", async () =>
+{
+    var text = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "setup-vscode.ps1"));
+    return Results.Text(text.TrimStart('﻿'), "text/plain; charset=utf-8");
+});
+
 // 驗證：/v1 與 /api 需要 API Key（本機可設定免 Key）
 app.Use(async (ctx, next) =>
 {
@@ -97,7 +106,17 @@ app.MapGet("/gateway/info", (HttpContext ctx) => Results.Ok(new
 {
     version = typeof(GatewayOptions).Assembly.GetName().Version?.ToString(),
     local = AuthGuard.IsTrulyLocal(ctx),
-    machine = Environment.MachineName
+    machine = Environment.MachineName,
+    // 教學頁從 localhost 開啟時，用來顯示其他電腦該連的區網位址
+    lanAddresses = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+        .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up &&
+                    n.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
+        .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+        .Where(a => a.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
+                    !a.Address.ToString().StartsWith("169.254."))
+        .Select(a => a.Address.ToString())
+        .Distinct()
+        .ToArray()
 }));
 
 // 反向代理到 Ollama：/v1/*（OpenAI 相容）與 /api/*（Ollama 原生）

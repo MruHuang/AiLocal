@@ -44,6 +44,7 @@ Invoke-RestMethod http://127.0.0.1:11434/api/tags | % models | select name
 1. ~~確認安裝和驗證都通過~~（2026-10-17 已完成）；日後出問題看 `C:\AiLocal\install.log`、`C:\AiLocal\ollama.log`、`C:\AiLocal\gateway\logs`
 2. ~~補裝其他模型~~（2026-10-17 已完成）
 3. 測試 VS Code Continue 擴充（側欄對話、Tab 自動補完）
+4. 2026-10-18 已部署網頁教學 `guide.html`（側欄「📖 VS Code 連線教學」）；閘道的 `/setup-vscode.ps1` 會去掉 BOM 再提供腳本，讓其他電腦可以用一行 `& ([scriptblock]::Create((irm ...)))` 完成設定。已在隔離的 USERPROFILE 下實測成功
 
 ## 注意事項
 

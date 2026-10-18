@@ -74,7 +74,7 @@ VS Code (Continue) ─┐
 - 上方可切換**模型**與**角色**（.NET 專家／前端專家／SQL 專家／一般助理／自訂）。
 
 ### 2. VS Code
-在伺服器本機已自動設定完成。其他電腦請雙擊 `scripts\setup-vscode.cmd`，輸入伺服器位址與 API Key。
+在伺服器本機已自動設定完成。其他電腦請開啟網頁介面左側的 **📖 VS Code 連線教學**（`http://<伺服器IP>:8686/guide.html`），輸入 API Key 後複製一行 PowerShell 指令執行即可，不需要下載本專案；或雙擊 `scripts\setup-vscode.cmd`，輸入伺服器位址與 API Key。
 
 | 操作 | 功能 |
 |---|---|
