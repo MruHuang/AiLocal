@@ -1,0 +1,55 @@
+# AiLocal — Claude 工作筆記
+
+本機 AI 模型伺服器：Ollama（127.0.0.1:11434）+ .NET 8 閘道 `LocalAiGateway`（:8686，API Key、網頁介面、OpenAI 相容 API）。架構與使用方式見 [README.md](README.md)。
+
+## 本機環境（這台電腦）
+
+- GPU：NVIDIA RTX 4070 SUPER 12GB（另有 AMD 內顯，Ollama 會自動略過）
+- 系統記憶體：31 GB → 安裝程式會依 `minRamGB` 判斷，跳過 `qwen3-coder:30b`（需要 32GB）
+- C 槽約 358 GB 可用
+- 沒有安裝 `gh` CLI 和系統層級的 .NET SDK；安裝程式會把 .NET 8 SDK 放在 `C:\AiLocal\.dotnet-sdk`
+- 使用者的 GitHub 帳號是 MruHuang，git email 是 mruskylink@gmail.com
+
+## 安裝狀態（2026-10-17 20:40 的紀錄）
+
+- 2026-10-17 20:09～20:35 用系統管理員身分執行並**全部完成**：
+  `install.ps1 -Models qwen2.5-coder:14b,qwen2.5-coder:1.5b-base,nomic-embed-text`
+- 驗證通過：3 個模型、`LocalAiGateway` 服務 Running、`/health` 正常、聊天測試成功（qwen2.5-coder:14b 100% GPU）、VS Code Continue 已設定
+- 區網位址：http://192.168.x.x:8686
+- 防火牆：使用者選擇照原腳本，對所有網路類型開放 TCP 8686
+- 2026-10-17 20:43～21:28 再執行 `install.ps1 -SkipVSCode -Models qwen3:14b,deepseek-r1:14b,gpt-oss:20b`：三個模型都裝好，聊天測試通過（gpt-oss:20b 約 27% 在 CPU、73% 在 GPU）
+- 同一次執行也部署了閘道修正：回應補上 `charset=utf-8`（修正 PowerShell 5.1 中文亂碼），已驗證有效
+- 目前沒裝：`qwen3-coder:30b`（記憶體不足 32GB，安裝程式會自動略過）、`llama3.1:8b`（使用者沒選）
+
+**接手時請先確認目前狀態**（上面的資訊可能已經過時）：
+
+```powershell
+Get-Content C:\AiLocal\install.log -Tail 30 -Encoding UTF8
+Get-Service LocalAiGateway
+Invoke-RestMethod http://localhost:8686/health
+Invoke-RestMethod http://127.0.0.1:11434/api/tags | % models | select name
+```
+
+也可以看桌面上的 `AiLocal-安裝結果.txt`（監控腳本跑完後才會產生）。
+
+## 背景監控腳本
+
+- `C:\Users\mrusk\AiLocal-watch.ps1`（不在這個 repo 裡），在一個縮小的 PowerShell 視窗中執行
+- 它會等 `install.log` 出現「安裝完成」或 transcript 結束，最多等 4 小時，然後驗證以下項目：Ollama 模型清單、服務狀態、`/health`、一次 `qwen2.5-coder:14b` 中文聊天
+- 結果寫到 `%USERPROFILE%\Desktop\AiLocal-安裝結果.txt`，接著跳出通知、開啟結果檔；全部通過時還會開啟 http://localhost:8686
+- 結果檔中標示 `[X]` 的項目就是失敗的項目
+
+## 待辦
+
+1. ~~確認安裝和驗證都通過~~（2026-10-17 已完成）；日後出問題看 `C:\AiLocal\install.log`、`C:\AiLocal\ollama.log`、`C:\AiLocal\gateway\logs`
+2. ~~補裝其他模型~~（2026-10-17 已完成）
+3. 測試 VS Code Continue 擴充（側欄對話、Tab 自動補完）
+
+## 注意事項
+
+- `install.ps1` 需要系統管理員權限，執行時會跳出 UAC 視窗，必須由使用者按「是」；提升權限後會在另一個視窗執行，Claude 看不到畫面，只能從 `install.log` 追蹤進度
+- 用一般權限執行 `Get-ScheduledTask AiLocal-Ollama` 會顯示找不到，因為那是 SYSTEM 層級的排程工作，不代表沒建立
+- Ollama 下載模型時會先預留完整大小的 `-partial` 檔案，所以從檔案大小看不出進度；要看下載進度，請改量網路流量
+- `install.log` 裡 Ollama 剛啟動時出現的「作業已逾時」是重試過程，不是錯誤
+- `API_KEY.txt` 和 `appsettings.Production.json` 只有系統管理員和 SYSTEM 能讀取；從本機連線（localhost）不需要 API Key
+- 使用者以繁體中文溝通

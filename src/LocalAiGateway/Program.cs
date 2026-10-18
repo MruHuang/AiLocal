@@ -140,6 +140,10 @@ static async Task Proxy(HttpContext ctx, IHttpClientFactory factory)
             if (h.Key.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase)) continue;
             ctx.Response.Headers[h.Key] = h.Value.ToArray();
         }
+        // Ollama 回應一律是 UTF-8 但不帶 charset，Windows PowerShell 5.1 等用戶端會誤判成 Latin-1 造成中文亂碼
+        if (res.Content.Headers.ContentType is { CharSet: null } rct &&
+            (rct.MediaType == "application/json" || rct.MediaType == "application/x-ndjson" || rct.MediaType?.StartsWith("text/") == true))
+            ctx.Response.ContentType = $"{rct.MediaType}; charset=utf-8";
         ctx.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
 
         await using var stream = await res.Content.ReadAsStreamAsync(ctx.RequestAborted);
