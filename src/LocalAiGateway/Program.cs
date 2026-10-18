@@ -47,7 +47,11 @@ app.Use(async (ctx, next) =>
 
 app.UseCors();
 app.UseDefaultFiles();
-app.UseStaticFiles();
+// 網頁更新後瀏覽器要立刻拿到新版：每次以 ETag 確認，沒變就回 304
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = c => c.Context.Response.Headers.CacheControl = "no-cache"
+});
 
 // 教學頁的一行指令從這裡下載 VS Code 設定腳本（不需 API Key，腳本不含機密）。
 // 去掉檔案開頭的 BOM，否則 [scriptblock]::Create 會因 param() 不在第一行而失敗；

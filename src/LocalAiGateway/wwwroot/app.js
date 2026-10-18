@@ -290,9 +290,10 @@
     els.btnUnload.disabled = !(p.loaded && p.loaded.length);
   }
 
+  // 開關一律連目前開啟的網址（不用設定裡的伺服器位址），在伺服器上用 localhost 開啟就能操作
   function refreshPower(state, els) {
     if (state.powerBusy) return;
-    fetch(apiUrl(state.settings, '/gateway/power'), { headers: apiHeaders(state.settings) })
+    fetch('gateway/power', { headers: apiHeaders(state.settings) })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (p) { if (p) renderPower(state, els, p); })
       .catch(function () { /* 狀態列失敗不影響使用 */ });
@@ -302,7 +303,7 @@
     state.powerBusy = true;
     els.btnPower.disabled = els.btnUnload.disabled = true;
     els.powerState.textContent = busyText;
-    return fetch(apiUrl(state.settings, '/gateway/power/' + action), { method: 'POST', headers: apiHeaders(state.settings) })
+    return fetch('gateway/power/' + action, { method: 'POST', headers: apiHeaders(state.settings) })
       .then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (body) {
           if (!r.ok) throw new Error(body.error || ('操作失敗 (' + r.status + ')'));
@@ -535,7 +536,7 @@
     if (window.marked) window.marked.setOptions({ gfm: true, breaks: false });
     bindEvents(state, els);
     loadModels(state, els).then(function () { refreshLoaded(state, els); });
-    fetch(apiUrl(state.settings, '/gateway/info'), { headers: apiHeaders(state.settings) })
+    fetch('gateway/info', { headers: apiHeaders(state.settings) })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (info) { state.isLocal = !!(info && info.local); refreshPower(state, els); })
       .catch(function () { /* 取不到時不顯示開關 */ });
