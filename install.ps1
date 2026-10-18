@@ -203,19 +203,23 @@ if (Test-Path $prebuilt) {
 
 # API Key：保留既有設定，第一次安裝才產生
 $prodConfig = Join-Path $GatewayDir 'appsettings.Production.json'
-$apiKey = $null
+# 保留使用者手動加的其他 Key 與設定（README 說明可直接編輯此檔）
+$config = $null
 if (Test-Path $prodConfig) {
-    try { $apiKey = ((Get-Content $prodConfig -Raw | ConvertFrom-Json).Gateway.ApiKeys)[0] } catch { }
+    try { $config = Get-Content $prodConfig -Raw | ConvertFrom-Json } catch { }
 }
-if (-not $apiKey) {
+if (-not $config) { $config = [pscustomobject]@{} }
+if (-not $config.Gateway) { $config | Add-Member -NotePropertyName Gateway -NotePropertyValue ([pscustomobject]@{}) -Force }
+$apiKeys = @($config.Gateway.ApiKeys | Where-Object { $_ })
+if ($apiKeys.Count -eq 0) {
     $bytes = New-Object byte[] 32
     [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-    $apiKey = 'sk-local-' + ([Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_'))
+    $apiKeys = @('sk-local-' + ([Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')))
 }
-@{
-    Urls    = "http://0.0.0.0:$Port"
-    Gateway = @{ ApiKeys = @($apiKey) }
-} | ConvertTo-Json -Depth 5 | Set-Content -Path $prodConfig -Encoding UTF8
+$apiKey = $apiKeys[0]
+$config | Add-Member -NotePropertyName Urls -NotePropertyValue "http://0.0.0.0:$Port" -Force
+$config.Gateway | Add-Member -NotePropertyName ApiKeys -NotePropertyValue $apiKeys -Force
+$config | ConvertTo-Json -Depth 5 | Set-Content -Path $prodConfig -Encoding UTF8
 $apiKey | Set-Content -Path (Join-Path $InstallDir 'API_KEY.txt') -Encoding ASCII
 
 # 金鑰檔案只允許系統管理員與 SYSTEM 讀取
