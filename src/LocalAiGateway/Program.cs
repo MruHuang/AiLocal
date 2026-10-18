@@ -20,6 +20,7 @@ var options = builder.Configuration.GetSection("Gateway").Get<GatewayOptions>() 
 builder.Services.AddSingleton(options);
 builder.Services.AddSingleton(new RequestLog(Path.Combine(AppContext.BaseDirectory, options.LogDirectory)));
 builder.Services.AddSingleton<AuthGuard>();
+builder.Services.AddSingleton<PowerControl>();
 builder.Services.AddHttpClient("ollama", c =>
 {
     c.BaseAddress = new Uri(options.OllamaUrl.TrimEnd('/') + "/");
@@ -84,11 +85,20 @@ app.Use(async (ctx, next) =>
         await ctx.Response.WriteAsJsonAsync(new { error = "模型管理功能只允許在伺服器本機操作" });
         return;
     }
+
+    // 暫停（遊戲模式）時拒絕所有模型請求，避免其他電腦把模型重新載入顯示卡
+    if (!path.StartsWithSegments("/gateway") && ctx.RequestServices.GetRequiredService<PowerControl>().IsPaused)
+    {
+        ctx.Response.StatusCode = 503;
+        await ctx.Response.WriteAsJsonAsync(new { error = "AiLocal 已暫停（遊戲模式），請在伺服器本機開啟 http://localhost:8686 重新啟動" });
+        return;
+    }
     await next();
 });
 
-app.MapGet("/health", async (IHttpClientFactory f) =>
+app.MapGet("/health", async (IHttpClientFactory f, PowerControl power) =>
 {
+    if (power.IsPaused) return Results.Ok(new { gateway = "ok", ollama = "paused" });
     try
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
@@ -118,6 +128,29 @@ app.MapGet("/gateway/info", (HttpContext ctx) => Results.Ok(new
         .Distinct()
         .ToArray()
 }));
+
+// 服務開關：查詢狀態（需 Key）；暫停／啟動／釋放顯示卡記憶體只允許伺服器本機操作
+app.MapGet("/gateway/power", (PowerControl power, CancellationToken ct) => power.StatusAsync(ct));
+app.MapPost("/gateway/power/{action}", async (string action, HttpContext ctx, PowerControl power) =>
+{
+    if (!AuthGuard.IsTrulyLocal(ctx))
+        return Results.Json(new { error = "服務開關只允許在伺服器本機操作" }, statusCode: 403);
+    try
+    {
+        switch (action)
+        {
+            case "pause": await power.PauseAsync(); break;
+            case "resume": await power.ResumeAsync(); break;
+            case "unload": await power.UnloadModelsAsync(); break;
+            default: return Results.NotFound();
+        }
+        return Results.Ok(await power.StatusAsync(ctx.RequestAborted));
+    }
+    catch (Exception ex)
+    {
+        return Results.Json(new { error = ex.Message }, statusCode: 500);
+    }
+});
 
 // 反向代理到 Ollama：/v1/*（OpenAI 相容）與 /api/*（Ollama 原生）
 app.Map("/v1/{**rest}", Proxy);
@@ -183,6 +216,7 @@ static async Task Proxy(HttpContext ctx, IHttpClientFactory factory)
 public class GatewayOptions
 {
     public string OllamaUrl { get; set; } = "http://127.0.0.1:11434";
+    public string OllamaTaskName { get; set; } = "AiLocal-Ollama";
     public string[] ApiKeys { get; set; } = [];
     public bool AllowLocalWithoutKey { get; set; } = true;
     public string[] AllowedOrigins { get; set; } = ["*"];
@@ -192,6 +226,120 @@ public class GatewayOptions
 }
 
 public enum AuthResult { Ok, Invalid, Locked }
+
+// 遊戲模式：卸載模型並停止 Ollama，讓出顯示卡與記憶體。
+// 閘道以 LocalSystem 執行，可以控制 SYSTEM 層級的 Ollama 排程工作。
+// 暫停期間停用排程工作，重新開機後也不會自動啟動；狀態以 paused.flag 檔案保存
+public class PowerControl(GatewayOptions options, IHttpClientFactory factory)
+{
+    private readonly string _flag = Path.Combine(AppContext.BaseDirectory, "paused.flag");
+    private readonly SemaphoreSlim _lock = new(1, 1);
+
+    public bool IsPaused => File.Exists(_flag);
+
+    private static bool OllamaRunning => Process.GetProcessesByName("ollama").Length > 0;
+
+    public async Task<object> StatusAsync(CancellationToken ct)
+    {
+        var loaded = new List<object>();
+        if (OllamaRunning && !IsPaused)
+        {
+            try
+            {
+                foreach (var (name, vram) in await LoadedModelsAsync(ct))
+                    loaded.Add(new { name, vramGB = Math.Round(vram / 1073741824.0, 1) });
+            }
+            catch { /* Ollama 剛啟動或忙碌中，狀態只顯示是否執行 */ }
+        }
+        return new { paused = IsPaused, ollamaRunning = OllamaRunning, loaded };
+    }
+
+    public async Task PauseAsync()
+    {
+        await _lock.WaitAsync();
+        try
+        {
+            await File.WriteAllTextAsync(_flag, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+            try { await UnloadModelsAsync(); } catch { /* 卸載失敗也會直接停止程序 */ }
+            await SchtasksAsync($"/Change /TN \"{options.OllamaTaskName}\" /DISABLE");
+            await SchtasksAsync($"/End /TN \"{options.OllamaTaskName}\"");
+            foreach (var p in Process.GetProcessesByName("ollama"))
+            {
+                try { p.Kill(entireProcessTree: true); p.WaitForExit(5000); } catch { }
+                p.Dispose();
+            }
+        }
+        finally { _lock.Release(); }
+    }
+
+    public async Task ResumeAsync()
+    {
+        await _lock.WaitAsync();
+        try
+        {
+            File.Delete(_flag);
+            await SchtasksAsync($"/Change /TN \"{options.OllamaTaskName}\" /ENABLE");
+            if (!OllamaRunning) await SchtasksAsync($"/Run /TN \"{options.OllamaTaskName}\"");
+            var client = factory.CreateClient("ollama");
+            for (var i = 0; i < 30; i++)
+            {
+                try
+                {
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    if ((await client.GetAsync("api/version", cts.Token)).IsSuccessStatusCode) return;
+                }
+                catch { }
+                await Task.Delay(1000);
+            }
+            throw new InvalidOperationException("Ollama 在 30 秒內沒有啟動，請查看 C:\\AiLocal\\ollama.log");
+        }
+        finally { _lock.Release(); }
+    }
+
+    // 只把模型移出顯示卡，服務繼續運作（下次請求會自動重新載入）
+    public async Task UnloadModelsAsync()
+    {
+        var client = factory.CreateClient("ollama");
+        foreach (var (name, _) in await LoadedModelsAsync(CancellationToken.None))
+        {
+            var body = JsonContent.Create(new { model = name, keep_alive = 0 });
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var res = await client.PostAsync("api/generate", body, cts.Token);
+            // 嵌入模型不支援 generate，改用 embed 卸載
+            if (!res.IsSuccessStatusCode)
+                await client.PostAsync("api/embed", JsonContent.Create(new { model = name, keep_alive = 0, input = "" }), cts.Token);
+        }
+    }
+
+    private async Task<List<(string Name, long Vram)>> LoadedModelsAsync(CancellationToken ct)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromSeconds(3));
+        var json = await factory.CreateClient("ollama").GetStringAsync("api/ps", cts.Token);
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        var list = new List<(string, long)>();
+        if (doc.RootElement.TryGetProperty("models", out var models))
+            foreach (var m in models.EnumerateArray())
+                list.Add((m.GetProperty("name").GetString() ?? "",
+                          m.TryGetProperty("size_vram", out var v) ? v.GetInt64() : 0));
+        return list;
+    }
+
+    private static async Task SchtasksAsync(string args)
+    {
+        var psi = new ProcessStartInfo("schtasks.exe", args)
+        {
+            CreateNoWindow = true, UseShellExecute = false,
+            RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        using var p = Process.Start(psi)!;
+        var err = await p.StandardError.ReadToEndAsync();
+        await p.WaitForExitAsync();
+        // 工作沒在執行時 /End 會回傳錯誤，可忽略；其他錯誤（例如權限不足）要回報
+        if (p.ExitCode != 0 && !args.StartsWith("/End"))
+            throw new InvalidOperationException($"schtasks {args} 失敗：{err.Trim()}");
+    }
+}
 
 public class AuthGuard(GatewayOptions options)
 {

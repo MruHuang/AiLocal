@@ -35,7 +35,8 @@
   function getEls() {
     var ids = ['sidebar', 'btnNewChat', 'chatList', 'statusText', 'btnSettings', 'btnToggleSidebar', 'selModel',
       'selPreset', 'loadedInfo', 'messages', 'composer', 'attachments', 'txtInput', 'fileInput', 'btnStop',
-      'btnSend', 'dlgSettings', 'settingsForm', 'setServer', 'setKey', 'setTemp', 'setCustomPrompt', 'btnCancelSettings'];
+      'btnSend', 'dlgSettings', 'settingsForm', 'setServer', 'setKey', 'setTemp', 'setCustomPrompt', 'btnCancelSettings',
+      'powerBox', 'powerState', 'btnPower', 'btnUnload'];
     var els = {};
     ids.forEach(function (id) { els[id] = document.getElementById(id); });
     return els;
@@ -215,6 +216,7 @@
       .then(function (r) {
         if (r.status === 401) throw new Error('需要 API Key，請到「設定」輸入');
         if (r.status === 429) throw new Error('驗證失敗次數過多，請稍後再試');
+        if (r.status === 503) throw new Error('AI 已暫停（遊戲模式）');
         if (!r.ok) throw new Error('取得模型清單失敗 (' + r.status + ')');
         return r.json();
       })
@@ -255,6 +257,72 @@
         els.loadedInfo.textContent = info.length ? '已載入：' + info.join('、') : '目前無模型載入';
       })
       .catch(function () { /* 狀態列失敗不影響使用 */ });
+  }
+
+  // 服務開關（遊戲模式）：只有在伺服器本機開啟時才能操作，其他電腦只看得到暫停訊息
+  function renderPower(state, els, p) {
+    state.power = p;
+    els.powerBox.hidden = !state.isLocal;
+    els.powerBox.classList.toggle('paused', p.paused);
+    els.powerBox.classList.toggle('running', !p.paused && p.ollamaRunning);
+    var sub = '';
+    if (p.paused) {
+      els.powerState.textContent = '⏸ AI 已暫停（遊戲模式）';
+      sub = '顯示卡已完全釋放，其他電腦也無法使用';
+      els.btnPower.textContent = '▶ 啟動 AI';
+      els.loadedInfo.textContent = 'AI 已暫停';
+    } else if (!p.ollamaRunning) {
+      els.powerState.textContent = '⚠ Ollama 未執行';
+      els.btnPower.textContent = '▶ 啟動 AI';
+    } else {
+      els.powerState.textContent = '▶ AI 運作中';
+      var vram = (p.loaded || []).reduce(function (s, m) { return s + m.vramGB; }, 0);
+      sub = p.loaded && p.loaded.length ? '顯示卡使用約 ' + vram.toFixed(1) + ' GB' : '目前沒有模型佔用顯示卡';
+      els.btnPower.textContent = '⏸ 暫停 AI（遊戲模式）';
+    }
+    if (sub) {
+      var s = document.createElement('span');
+      s.className = 'sub';
+      s.textContent = sub;
+      els.powerState.appendChild(s);
+    }
+    els.btnUnload.hidden = p.paused || !p.ollamaRunning;
+    els.btnUnload.disabled = !(p.loaded && p.loaded.length);
+  }
+
+  function refreshPower(state, els) {
+    if (state.powerBusy) return;
+    fetch(apiUrl(state.settings, '/gateway/power'), { headers: apiHeaders(state.settings) })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (p) { if (p) renderPower(state, els, p); })
+      .catch(function () { /* 狀態列失敗不影響使用 */ });
+  }
+
+  function powerAction(state, els, action, busyText) {
+    state.powerBusy = true;
+    els.btnPower.disabled = els.btnUnload.disabled = true;
+    els.powerState.textContent = busyText;
+    return fetch(apiUrl(state.settings, '/gateway/power/' + action), { method: 'POST', headers: apiHeaders(state.settings) })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (body) {
+          if (!r.ok) throw new Error(body.error || ('操作失敗 (' + r.status + ')'));
+          return body;
+        });
+      })
+      .then(function (p) {
+        state.powerBusy = false;
+        els.btnPower.disabled = false;
+        renderPower(state, els, p);
+        if (action === 'resume') loadModels(state, els).then(function () { refreshLoaded(state, els); });
+        if (action === 'pause') els.statusText.textContent = 'AI 已暫停（遊戲模式）';
+        if (action === 'unload') refreshLoaded(state, els);
+      })
+      .catch(function (err) {
+        state.powerBusy = false;
+        els.btnPower.disabled = false;
+        alert(err.message);
+        refreshPower(state, els);
+      });
   }
 
   function parseSse(buffer, onData) {
@@ -443,6 +511,15 @@
       }
     });
     els.btnStop.addEventListener('click', function () { if (state.controller) state.controller.abort(); });
+    els.btnPower.addEventListener('click', function () {
+      if (state.power && !state.power.paused && state.power.ollamaRunning) {
+        if (state.controller) state.controller.abort();
+        powerAction(state, els, 'pause', '暫停中…');
+      } else {
+        powerAction(state, els, 'resume', '啟動中…（約 5～30 秒）');
+      }
+    });
+    els.btnUnload.addEventListener('click', function () { powerAction(state, els, 'unload', '釋放中…'); });
     els.fileInput.addEventListener('change', function () {
       readFiles(state, els, els.fileInput.files);
       els.fileInput.value = '';
@@ -458,7 +535,11 @@
     if (window.marked) window.marked.setOptions({ gfm: true, breaks: false });
     bindEvents(state, els);
     loadModels(state, els).then(function () { refreshLoaded(state, els); });
-    setInterval(function () { refreshLoaded(state, els); }, 15000);
+    fetch(apiUrl(state.settings, '/gateway/info'), { headers: apiHeaders(state.settings) })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (info) { state.isLocal = !!(info && info.local); refreshPower(state, els); })
+      .catch(function () { /* 取不到時不顯示開關 */ });
+    setInterval(function () { refreshLoaded(state, els); refreshPower(state, els); }, 15000);
   }
 
   document.addEventListener('DOMContentLoaded', init);

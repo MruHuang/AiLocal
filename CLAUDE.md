@@ -44,6 +44,10 @@ Invoke-RestMethod http://127.0.0.1:11434/api/tags | % models | select name
 1. ~~確認安裝和驗證都通過~~（2026-10-17 已完成）；日後出問題看 `C:\AiLocal\install.log`、`C:\AiLocal\ollama.log`、`C:\AiLocal\gateway\logs`
 2. ~~補裝其他模型~~（2026-10-17 已完成）
 3. 測試 VS Code Continue 擴充（側欄對話、Tab 自動補完）
+5. 2026-10-18 已部署服務開關（遊戲模式），實測通過：暫停後顯示卡用量從約 10GB 降到 1.1GB（桌面本身），等 90 秒 Ollama 也沒有被排程工作重新啟動；啟動約 5 秒
+   - API：`GET /gateway/power`；`POST /gateway/power/{pause|resume|unload}`（只限 localhost）
+   - 暫停 = 寫入 `C:\AiLocal\gateway\paused.flag` + 停用並結束 `AiLocal-Ollama` 排程工作 + 結束 ollama 程序；閘道對 /v1、/api 回應 503
+   - 如果網頁打不開但需要恢復：刪除 `paused.flag`，再用系統管理員身分執行 `schtasks /Change /TN AiLocal-Ollama /ENABLE` 和 `schtasks /Run /TN AiLocal-Ollama`
 4. 2026-10-18 已部署網頁教學 `guide.html`（側欄「📖 VS Code 連線教學」）；閘道的 `/setup-vscode.ps1` 會去掉 BOM 再提供腳本，讓其他電腦可以用一行 `& ([scriptblock]::Create((irm ...)))` 完成設定。已在隔離的 USERPROFILE 下實測成功
 
 ## 注意事項

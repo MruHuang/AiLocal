@@ -13,6 +13,11 @@
       <button type="button" class="btn primary block" id="btnNewChat">＋ 新對話</button>
       <ul class="chat-list" id="chatList"></ul>
       <div class="sidebar-footer">
+        <div class="power" id="powerBox" hidden>
+          <div class="power-state" id="powerState" role="status" aria-live="polite"></div>
+          <button type="button" class="btn block" id="btnPower"></button>
+          <button type="button" class="btn block small" id="btnUnload" title="把模型移出顯示卡，服務繼續運作，下次提問會自動重新載入">釋放顯示卡記憶體</button>
+        </div>
         <div class="status" id="statusText" role="status" aria-live="polite">連線中…</div>
         <a class="btn block guide-link" href="guide.html">📖 VS Code 連線教學</a>
         <button type="button" class="btn block" id="btnSettings">⚙ 設定</button>
