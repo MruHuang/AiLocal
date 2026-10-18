@@ -44,6 +44,11 @@ Invoke-RestMethod http://127.0.0.1:11434/api/tags | % models | select name
 1. ~~確認安裝和驗證都通過~~（2026-10-17 已完成）；日後出問題看 `C:\AiLocal\install.log`、`C:\AiLocal\ollama.log`、`C:\AiLocal\gateway\logs`
 2. ~~補裝其他模型~~（2026-10-17 已完成）
 3. 測試 VS Code Continue 擴充（側欄對話、Tab 自動補完）
+6. 2026-10-18 已部署網頁聊天的「🌐 聯網搜尋」（使用者要求由伺服器自己抓，不用第三方 API）
+   - 閘道 `POST /gateway/web/search`（抓 DuckDuckGo HTML 結果頁，不是正式 API，日後可能失效）、`POST /gateway/web/fetch`（下載網頁轉純文字，優先取 `<main>/<article>`）
+   - `web` HttpClient 的 ConnectCallback 會擋內部網路位址（SSRF 防護）
+   - 前端 `app.js` 跑工具呼叫迴圈（最多 4 輪）。qwen2.5-coder 會把工具呼叫寫成內文 JSON，要另外解析；deepseek-r1 雖回報支援 tools 但不會呼叫，所以直接走「先搜尋再回答」；其他模型如果沒查就回「無法上網」也會改走這個流程
+   - 實測：qwen3 / qwen2.5-coder / deepseek-r1 / gpt-oss 都能查到資料並附上來源
 5. 2026-10-18 已部署服務開關（遊戲模式），實測通過：暫停後顯示卡用量從約 10GB 降到 1.1GB（桌面本身），等 90 秒 Ollama 也沒有被排程工作重新啟動；啟動約 5 秒
    - API：`GET /gateway/power`；`POST /gateway/power/{pause|resume|unload}`（只限 localhost）
    - 暫停 = 寫入 `C:\AiLocal\gateway\paused.flag` + 停用並結束 `AiLocal-Ollama` 排程工作 + 結束 ollama 程序；閘道對 /v1、/api 回應 503

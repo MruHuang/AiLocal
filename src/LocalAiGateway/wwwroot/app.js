@@ -11,7 +11,61 @@
     general: '你是一位樂於助人的助理。請一律使用繁體中文回答，內容精確、條理清楚。'
   };
 
-  var DEFAULT_SETTINGS = { server: '', apiKey: '', temperature: 0.2, customPrompt: '', model: '', preset: 'dotnet' };
+  var DEFAULT_SETTINGS = { server: '', apiKey: '', temperature: 0.2, customPrompt: '', model: '', preset: 'dotnet', web: false };
+
+  // 聯網搜尋：模型透過工具呼叫要求伺服器搜尋或讀取網頁，最多來回幾輪後強制作答
+  var MAX_WEB_ROUNDS = 4;
+  var WEB_TOOLS = [
+    {
+      type: 'function',
+      function: {
+        name: 'web_search',
+        description: '搜尋網路，取得最新資訊。回傳標題、網址與摘要。',
+        parameters: {
+          type: 'object',
+          properties: { query: { type: 'string', description: '搜尋關鍵字，簡短明確，可用中文或英文' } },
+          required: ['query']
+        }
+      }
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'web_fetch',
+        description: '讀取指定網頁的文字內容，用來取得搜尋摘要以外的細節。',
+        parameters: {
+          type: 'object',
+          properties: { url: { type: 'string', description: '完整網址（http 或 https）' } },
+          required: ['url']
+        }
+      }
+    }
+  ];
+
+  // 依 Ollama 回報的 capabilities 判斷能否使用工具呼叫；deepseek-r1 雖回報支援但幾乎不會呼叫，直接改用伺服器先搜尋
+  function modelSupportsTools(state, model) {
+    state.toolCaps = state.toolCaps || {};
+    if (/deepseek-r1/i.test(model)) return Promise.resolve(false);
+    if (model in state.toolCaps) return Promise.resolve(state.toolCaps[model]);
+    return fetch(apiUrl(state.settings, '/api/show'), {
+      method: 'POST',
+      headers: apiHeaders(state.settings),
+      body: JSON.stringify({ model: model })
+    }).then(function (r) { return r.ok ? r.json() : {}; }).then(function (info) {
+      var ok = (info.capabilities || []).indexOf('tools') >= 0;
+      state.toolCaps[model] = ok;
+      return ok;
+    }).catch(function () { return true; });
+  }
+
+  function webPrompt() {
+    var d = new Date();
+    var today = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    return '今天是 ' + today + '。你可以使用 web_search 搜尋網路、web_fetch 讀取網頁。' +
+      '問題涉及最新資訊、近期事件、軟體版本、價格、天氣，或你不確定的事實時，請先搜尋再回答；' +
+      '摘要不夠時再讀取最相關的 1～2 個網頁。不需要上網的問題就直接回答。' +
+      '回答請以查到的資料為準，並在最後列出參考來源網址。';
+  }
 
   function loadJson(key, fallback) {
     try {
@@ -36,7 +90,7 @@
     var ids = ['sidebar', 'btnNewChat', 'chatList', 'statusText', 'btnSettings', 'btnToggleSidebar', 'selModel',
       'selPreset', 'loadedInfo', 'messages', 'composer', 'attachments', 'txtInput', 'fileInput', 'btnStop',
       'btnSend', 'dlgSettings', 'settingsForm', 'setServer', 'setKey', 'setTemp', 'setCustomPrompt', 'btnCancelSettings',
-      'powerBox', 'powerState', 'btnPower', 'btnUnload'];
+      'powerBox', 'powerState', 'btnPower', 'btnUnload', 'chkWeb'];
     var els = {};
     ids.forEach(function (id) { els[id] = document.getElementById(id); });
     return els;
@@ -110,9 +164,26 @@
     });
   }
 
+  function renderWebSteps(steps, done) {
+    var searches = steps.filter(function (s) { return s.type === 'search'; }).length;
+    var fetches = steps.length - searches;
+    var items = steps.map(function (s) {
+      var cls = s.error ? ' class="err"' : '';
+      if (s.type === 'search') {
+        return '<li' + cls + '>🔍 搜尋：' + escapeHtml(s.query) + (s.error ? '（' + escapeHtml(s.error) + '）' : s.count != null ? '（' + s.count + ' 筆）' : '…') + '</li>';
+      }
+      var safeUrl = /^https?:\/\//i.test(s.url) ? s.url : '#';
+      return '<li' + cls + '>📄 讀取：<a href="' + escapeHtml(safeUrl).replace(/"/g, '&quot;') + '" target="_blank" rel="noopener noreferrer">' +
+        escapeHtml(s.title || s.url) + '</a>' + (s.error ? '（' + escapeHtml(s.error) + '）' : '') + '</li>';
+    }).join('');
+    var summary = '🌐 聯網：搜尋 ' + searches + ' 次' + (fetches ? '、讀取 ' + fetches + ' 個網頁' : '');
+    return '<details class="web-steps"' + (done ? '' : ' open') + '><summary>' + summary + '</summary><ul>' + items + '</ul></details>';
+  }
+
   function fillAssistantBody(body, msg, done) {
     var parts = splitThink(msg.content, msg.reasoning);
     var html = '';
+    if (msg.steps && msg.steps.length) html += renderWebSteps(msg.steps, done);
     if (parts.think) {
       html += '<details class="think"' + (done ? '' : ' open') + '><summary>思考過程</summary>' +
         renderMarkdown(parts.think) + '</details>';
@@ -405,40 +476,212 @@
       refreshLoaded(state, els);
     }
 
-    fetch(apiUrl(state.settings, '/v1/chat/completions'), {
-      method: 'POST',
-      headers: apiHeaders(state.settings),
-      signal: controller.signal,
-      body: JSON.stringify({
+    var useWeb = !!state.settings.web;
+    if (useWeb) {
+      reply.steps = [];
+      payloadMessages[0].content += '\n\n' + webPrompt();
+    }
+
+    // 串流一輪回覆；回傳模型要求的工具呼叫（沒有則為空陣列）
+    function streamOnce(withTools) {
+      var body = {
         model: state.settings.model,
         messages: payloadMessages,
         stream: true,
         temperature: Number(state.settings.temperature)
-      })
-    }).then(function (res) {
-      if (!res.ok) {
-        return res.text().then(function (t) { throw new Error('HTTP ' + res.status + '：' + t); });
-      }
-      var reader = res.body.getReader();
-      var decoder = new TextDecoder();
-      var buffer = '';
-      function pump() {
-        return reader.read().then(function (r) {
-          if (r.done) return;
-          buffer += decoder.decode(r.value, { stream: true });
-          buffer = parseSse(buffer, function (json) {
-            var delta = json.choices && json.choices[0] && json.choices[0].delta;
-            if (!delta) return;
-            if (delta.reasoning) reply.reasoning += delta.reasoning;
-            if (delta.reasoning_content) reply.reasoning += delta.reasoning_content;
-            if (delta.content) reply.content += delta.content;
+      };
+      if (withTools) body.tools = WEB_TOOLS;
+      return fetch(apiUrl(state.settings, '/v1/chat/completions'), {
+        method: 'POST',
+        headers: apiHeaders(state.settings),
+        signal: controller.signal,
+        body: JSON.stringify(body)
+      }).then(function (res) {
+        if (!res.ok) {
+          return res.text().then(function (t) {
+            var e = new Error('HTTP ' + res.status + '：' + t);
+            e.status = res.status;
+            e.body = t;
+            throw e;
           });
-          schedulePaint();
-          return pump();
+        }
+        var calls = [];
+        var reader = res.body.getReader();
+        var decoder = new TextDecoder();
+        var buffer = '';
+        function pump() {
+          return reader.read().then(function (r) {
+            if (r.done) return calls.filter(function (c) { return c && c.name; });
+            buffer += decoder.decode(r.value, { stream: true });
+            buffer = parseSse(buffer, function (json) {
+              var delta = json.choices && json.choices[0] && json.choices[0].delta;
+              if (!delta) return;
+              if (delta.reasoning) reply.reasoning += delta.reasoning;
+              if (delta.reasoning_content) reply.reasoning += delta.reasoning_content;
+              if (delta.content) reply.content += delta.content;
+              (delta.tool_calls || []).forEach(function (tc, i) {
+                var idx = tc.index != null ? tc.index : i;
+                var c = calls[idx] || (calls[idx] = { id: '', name: '', args: '' });
+                if (tc.id) c.id = tc.id;
+                if (tc.function && tc.function.name) c.name = tc.function.name;
+                if (tc.function && tc.function.arguments) {
+                  c.args += typeof tc.function.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function.arguments);
+                }
+              });
+            });
+            schedulePaint();
+            return pump();
+          });
+        }
+        return pump();
+      });
+    }
+
+    function webCall(path, payload) {
+      return fetch(apiUrl(state.settings, path), {
+        method: 'POST',
+        headers: apiHeaders(state.settings),
+        signal: controller.signal,
+        body: JSON.stringify(payload)
+      }).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (b) {
+          if (!r.ok) throw new Error(b.error || ('HTTP ' + r.status));
+          return b;
         });
-      }
-      return pump();
-    }).then(function () {
+      });
+    }
+
+    function doSearch(query) {
+      var step = { type: 'search', query: query };
+      reply.steps.push(step);
+      schedulePaint();
+      return webCall('/gateway/web/search', { query: query, max: 6 }).then(function (b) {
+        step.count = b.results.length;
+        schedulePaint();
+        return b.results;
+      }).catch(function (e) {
+        if (e.name === 'AbortError') throw e;
+        step.error = e.message;
+        schedulePaint();
+        return null;
+      });
+    }
+
+    function doFetch(url) {
+      var step = { type: 'fetch', url: url };
+      reply.steps.push(step);
+      schedulePaint();
+      return webCall('/gateway/web/fetch', { url: url, maxChars: 12000 }).then(function (b) {
+        step.title = b.title;
+        step.url = b.url;
+        schedulePaint();
+        return b;
+      }).catch(function (e) {
+        if (e.name === 'AbortError') throw e;
+        step.error = e.message;
+        schedulePaint();
+        return null;
+      });
+    }
+
+    function formatResults(results) {
+      if (!results) return '搜尋失敗。';
+      if (!results.length) return '沒有找到結果，請換個關鍵字。';
+      return results.map(function (r, i) {
+        return (i + 1) + '. ' + r.title + '\n   ' + r.url + '\n   ' + r.snippet;
+      }).join('\n');
+    }
+
+    function formatPage(page) {
+      return page ? '標題：' + page.title + '\n網址：' + page.url + '\n\n' + page.text : '無法讀取這個網頁。';
+    }
+
+    // 依序執行模型要求的工具，結果以 tool 訊息回給模型
+    function runTools(calls) {
+      payloadMessages.push({
+        role: 'assistant',
+        content: reply.content,
+        tool_calls: calls.map(function (c, i) {
+          if (!c.id) c.id = 'call_' + Date.now() + '_' + i;
+          return { id: c.id, type: 'function', function: { name: c.name, arguments: c.args || '{}' } };
+        })
+      });
+      reply.content = '';
+      return calls.reduce(function (p, c) {
+        return p.then(function () {
+          var args = {};
+          try { args = JSON.parse(c.args || '{}'); } catch (e) { /* 參數格式錯誤時當成空白 */ }
+          var job;
+          if (c.name === 'web_search' && args.query) job = doSearch(String(args.query)).then(formatResults);
+          else if (c.name === 'web_fetch' && args.url) job = doFetch(String(args.url)).then(formatPage);
+          else job = Promise.resolve('未知的工具或缺少參數：' + c.name);
+          return job.then(function (text) {
+            payloadMessages.push({ role: 'tool', tool_call_id: c.id, name: c.name, content: text });
+          });
+        });
+      }, Promise.resolve());
+    }
+
+    // 部分模型（例如 qwen2.5-coder）會把工具呼叫寫成內文的 JSON，而不是正式的 tool_calls
+    var TEXT_TOOL_CALL = /\{\s*"name"\s*:\s*"(web_search|web_fetch)"\s*,\s*"arguments"\s*:\s*(\{[^{}]*\})\s*\}/g;
+
+    function textToolCalls(content) {
+      var found = [];
+      var m;
+      TEXT_TOOL_CALL.lastIndex = 0;
+      while ((m = TEXT_TOOL_CALL.exec(content || '')) !== null) found.push({ id: '', name: m[1], args: m[2] });
+      return found;
+    }
+
+    function webRound(n) {
+      var withTools = n < MAX_WEB_ROUNDS;
+      return streamOnce(withTools).then(function (calls) {
+        if (!calls.length && withTools) {
+          calls = textToolCalls(reply.content);
+          if (calls.length) reply.content = '';
+        }
+        if (calls.length) return runTools(calls).then(function () { return webRound(n + 1); });
+      });
+    }
+
+    // 不支援工具呼叫的模型（例如 deepseek-r1）：先用問題搜尋並讀取前兩個網頁，再交給模型回答
+    function webFallback() {
+      reply.content = '';
+      payloadMessages[0].content = systemPrompt(state.settings) + '\n\n' + webPrompt().split('。')[0] + '。';
+      var query = text.slice(0, 200) || chat.title;
+      return doSearch(query).then(function (results) {
+        var top = (results || []).slice(0, 2);
+        return Promise.all(top.map(function (r) { return doFetch(r.url); })).then(function (pages) {
+          var ctx = '以下是伺服器替你上網查到的資料，請根據這些資料回答，並列出參考來源網址：\n\n【搜尋結果】\n' +
+            formatResults(results) + '\n\n' +
+            pages.filter(Boolean).map(function (p) { return '【網頁內容】\n' + formatPage(p).slice(0, 6000); }).join('\n\n');
+          payloadMessages.splice(payloadMessages.length - 1, 0, { role: 'system', content: ctx });
+          return streamOnce(false);
+        });
+      });
+    }
+
+    // 模型沒查就回「無法上網／沒有即時資訊」時，改由伺服器先搜尋再回答
+    var REFUSAL = /(無法|无法|不能|沒辦法|没办法)[^。\n]{0,12}(上網|上网|聯網|联网|連網|存取|访问|訪問|取得即時|获取实时|瀏覽|浏览)|(建議|建议)[^。\n]{0,6}(聯網|联网|上網|上网)|即時資訊|实时信息|real-time|browse the internet/i;
+
+    function webAuto() {
+      return modelSupportsTools(state, state.settings.model).then(function (ok) {
+        if (!ok) return webFallback();
+        return webRound(0).then(function () {
+          if (!reply.steps.length && REFUSAL.test(reply.content)) {
+            reply.reasoning = '';
+            return webFallback();
+          }
+        });
+      }).catch(function (err) {
+        if (err.status === 400 && /tool/i.test(err.body || '')) return webFallback();
+        throw err;
+      });
+    }
+
+    var run = useWeb ? webAuto() : streamOnce(false);
+
+    run.then(function () {
       finish('');
     }).catch(function (err) {
       if (err.name === 'AbortError') { finish('已停止'); return; }
@@ -521,6 +764,11 @@
       }
     });
     els.btnUnload.addEventListener('click', function () { powerAction(state, els, 'unload', '釋放中…'); });
+    els.chkWeb.checked = !!state.settings.web;
+    els.chkWeb.addEventListener('change', function () {
+      state.settings.web = els.chkWeb.checked;
+      saveJson(STORE_SETTINGS, state.settings);
+    });
     els.fileInput.addEventListener('change', function () {
       readFiles(state, els, els.fileInput.files);
       els.fileInput.value = '';

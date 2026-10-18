@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Http.Features;
@@ -21,6 +22,21 @@ builder.Services.AddSingleton(options);
 builder.Services.AddSingleton(new RequestLog(Path.Combine(AppContext.BaseDirectory, options.LogDirectory)));
 builder.Services.AddSingleton<AuthGuard>();
 builder.Services.AddSingleton<PowerControl>();
+builder.Services.AddSingleton<WebTools>();
+// 聯網搜尋專用：只允許連到公開網路位址，避免被拿來存取區網或本機服務（SSRF）
+builder.Services.AddHttpClient("web", c =>
+{
+    c.Timeout = TimeSpan.FromSeconds(20);
+    c.DefaultRequestHeaders.UserAgent.ParseAdd(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36");
+    c.DefaultRequestHeaders.AcceptLanguage.ParseAdd("zh-TW,zh;q=0.9,en;q=0.8");
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+{
+    AllowAutoRedirect = true,
+    MaxAutomaticRedirections = 5,
+    AutomaticDecompression = DecompressionMethods.All,
+    ConnectCallback = WebTools.ConnectPublicOnlyAsync
+});
 builder.Services.AddHttpClient("ollama", c =>
 {
     c.BaseAddress = new Uri(options.OllamaUrl.TrimEnd('/') + "/");
@@ -41,7 +57,8 @@ app.Use(async (ctx, next) =>
 {
     var sw = Stopwatch.StartNew();
     await next();
-    if (ctx.Request.Path.StartsWithSegments("/v1") || ctx.Request.Path.StartsWithSegments("/api"))
+    if (ctx.Request.Path.StartsWithSegments("/v1") || ctx.Request.Path.StartsWithSegments("/api") ||
+        ctx.Request.Path.StartsWithSegments("/gateway/web"))
         log.Write($"{ctx.Connection.RemoteIpAddress} {ctx.Request.Method} {ctx.Request.Path} {ctx.Response.StatusCode} {sw.ElapsedMilliseconds}ms");
 });
 
@@ -156,6 +173,23 @@ app.MapPost("/gateway/power/{action}", async (string action, HttpContext ctx, Po
     }
 });
 
+// 聯網搜尋（網頁聊天的「🌐 聯網搜尋」使用）：由伺服器自己搜尋與讀取網頁，不需要第三方 API Key
+app.MapPost("/gateway/web/search", async (WebSearchRequest req, WebTools web, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.Query)) return Results.BadRequest(new { error = "缺少搜尋關鍵字" });
+    try { return Results.Ok(new { results = await web.SearchAsync(req.Query, Math.Clamp(req.Max ?? 6, 1, 10), ct) }); }
+    catch (Exception ex) when (ex is not OperationCanceledException)
+    { return Results.Json(new { error = "搜尋失敗：" + ex.Message }, statusCode: 502); }
+});
+app.MapPost("/gateway/web/fetch", async (WebFetchRequest req, WebTools web, CancellationToken ct) =>
+{
+    if (!Uri.TryCreate(req.Url, UriKind.Absolute, out var uri) || (uri.Scheme != "http" && uri.Scheme != "https"))
+        return Results.BadRequest(new { error = "網址格式錯誤（只支援 http / https）" });
+    try { return Results.Ok(await web.FetchAsync(uri, Math.Clamp(req.MaxChars ?? 12000, 1000, 40000), ct)); }
+    catch (Exception ex) when (ex is not OperationCanceledException)
+    { return Results.Json(new { error = "讀取網頁失敗：" + ex.Message }, statusCode: 502); }
+});
+
 // 反向代理到 Ollama：/v1/*（OpenAI 相容）與 /api/*（Ollama 原生）
 app.Map("/v1/{**rest}", Proxy);
 app.Map("/api/{**rest}", Proxy);
@@ -230,6 +264,171 @@ public class GatewayOptions
 }
 
 public enum AuthResult { Ok, Invalid, Locked }
+
+public record WebSearchRequest(string? Query, int? Max);
+public record WebFetchRequest(string? Url, int? MaxChars);
+
+// 伺服器端聯網：用 DuckDuckGo 的 HTML 搜尋頁取得結果（免帳號），讀取網頁後轉成純文字給模型
+public partial class WebTools(IHttpClientFactory factory)
+{
+    private const int MaxDownloadBytes = 3 * 1024 * 1024;
+
+    static WebTools() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance); // Big5 等舊網頁編碼
+
+    public async Task<List<object>> SearchAsync(string query, int max, CancellationToken ct)
+    {
+        var client = factory.CreateClient("web");
+        using var form = new FormUrlEncodedContent(new Dictionary<string, string> { ["q"] = query, ["kl"] = "tw-tzh" });
+        using var res = await client.PostAsync("https://html.duckduckgo.com/html/", form, ct);
+        res.EnsureSuccessStatusCode();
+        var html = await res.Content.ReadAsStringAsync(ct);
+
+        var links = ResultLinkRegex().Matches(html);
+        var snippets = SnippetRegex().Matches(html);
+        if (links.Count == 0 && (html.Contains("anomaly") || html.Contains("challenge")))
+            throw new InvalidOperationException("搜尋引擎暫時限制了查詢，請稍後再試");
+
+        var results = new List<object>();
+        for (var i = 0; i < links.Count && results.Count < max; i++)
+        {
+            var url = RealUrl(WebUtility.HtmlDecode(links[i].Groups[1].Value));
+            if (url is null || url.Contains("duckduckgo.com/y.js")) continue; // 廣告
+            results.Add(new
+            {
+                title = CleanInline(links[i].Groups[2].Value),
+                url,
+                snippet = i < snippets.Count ? CleanInline(snippets[i].Groups[1].Value) : ""
+            });
+        }
+        return results;
+    }
+
+    public async Task<object> FetchAsync(Uri uri, int maxChars, CancellationToken ct)
+    {
+        var client = factory.CreateClient("web");
+        using var res = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
+        res.EnsureSuccessStatusCode();
+        var mediaType = res.Content.Headers.ContentType?.MediaType ?? "text/html";
+        if (!mediaType.StartsWith("text/") && !mediaType.Contains("html") && !mediaType.Contains("json") && !mediaType.Contains("xml"))
+            throw new InvalidOperationException($"不支援的內容類型：{mediaType}");
+
+        await using var stream = await res.Content.ReadAsStreamAsync(ct);
+        using var ms = new MemoryStream();
+        var buffer = new byte[81920];
+        int read;
+        while ((read = await stream.ReadAsync(buffer, ct)) > 0 && ms.Length < MaxDownloadBytes)
+            ms.Write(buffer, 0, read);
+        var bytes = ms.ToArray();
+
+        var charset = res.Content.Headers.ContentType?.CharSet;
+        if (string.IsNullOrEmpty(charset))
+        {
+            var head = Encoding.ASCII.GetString(bytes, 0, Math.Min(bytes.Length, 4096));
+            var m = MetaCharsetRegex().Match(head);
+            if (m.Success) charset = m.Groups[1].Value;
+        }
+        Encoding enc;
+        try { enc = string.IsNullOrEmpty(charset) ? Encoding.UTF8 : Encoding.GetEncoding(charset.Trim('"', '\'')); }
+        catch { enc = Encoding.UTF8; }
+        var raw = enc.GetString(bytes);
+
+        var finalUrl = res.RequestMessage?.RequestUri?.ToString() ?? uri.ToString();
+        if (!mediaType.Contains("html"))
+            return new { url = finalUrl, title = "", text = Truncate(raw, maxChars) };
+
+        var title = CleanInline(TitleRegex().Match(raw).Groups[1].Value);
+        // 優先取 <main> / <article> 主要內容，避開選單、頁尾等雜訊
+        var text = HtmlToText(raw);
+        foreach (var m in MainContentRegex().Matches(raw).Cast<System.Text.RegularExpressions.Match>())
+        {
+            var main = HtmlToText(m.Groups[2].Value);
+            if (main.Length > 300 && main.Length > text.Length / 5) { text = main; break; }
+        }
+        return new { url = finalUrl, title, text = Truncate(text, maxChars) };
+    }
+
+    private static string HtmlToText(string html)
+    {
+        var s = DropBlocksRegex().Replace(html, " ");
+        s = CommentRegex().Replace(s, " ");
+        s = BlockTagRegex().Replace(s, "\n");
+        s = TagRegex().Replace(s, " ");
+        s = WebUtility.HtmlDecode(s);
+        s = SpacesRegex().Replace(s, " ");
+        var lines = s.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 1);
+        return BlankLinesRegex().Replace(string.Join("\n", lines), "\n\n").Trim();
+    }
+
+    private static string CleanInline(string html) =>
+        SpacesRegex().Replace(WebUtility.HtmlDecode(TagRegex().Replace(html, "")), " ").Trim();
+
+    private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max] + "\n…（內容過長，已截斷）";
+
+    // DuckDuckGo 有時會把結果包成 //duckduckgo.com/l/?uddg=<實際網址>
+    private static string? RealUrl(string href)
+    {
+        if (href.StartsWith("//")) href = "https:" + href;
+        if (!Uri.TryCreate(href, UriKind.Absolute, out var u)) return null;
+        if (u.Host.EndsWith("duckduckgo.com") && u.AbsolutePath == "/l/")
+        {
+            var q = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(u.Query);
+            return q.TryGetValue("uddg", out var target) ? target.ToString() : null;
+        }
+        return u.ToString();
+    }
+
+    // 連線前解析 DNS，只要有任何一個位址是內部網路就拒絕（重新導向與 DNS rebinding 也會經過這裡）
+    public static async ValueTask<Stream> ConnectPublicOnlyAsync(SocketsHttpConnectionContext ctx, CancellationToken ct)
+    {
+        var addresses = await Dns.GetHostAddressesAsync(ctx.DnsEndPoint.Host, ct);
+        if (addresses.Length == 0 || addresses.Any(a => !IsPublic(a)))
+            throw new HttpRequestException($"不允許連線到內部網路位址：{ctx.DnsEndPoint.Host}");
+        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        try
+        {
+            await socket.ConnectAsync(addresses, ctx.DnsEndPoint.Port, ct);
+            return new NetworkStream(socket, ownsSocket: true);
+        }
+        catch { socket.Dispose(); throw; }
+    }
+
+    private static bool IsPublic(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any)) return false;
+        var b = ip.GetAddressBytes();
+        if (ip.AddressFamily == AddressFamily.InterNetwork)
+            return !(b[0] == 0 || b[0] == 10 || b[0] == 127 || b[0] >= 224 ||
+                     (b[0] == 169 && b[1] == 254) ||
+                     (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+                     (b[0] == 192 && b[1] == 168) ||
+                     (b[0] == 100 && b[1] >= 64 && b[1] <= 127)); // CGNAT / Tailscale
+        return !(ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast || (b[0] & 0xFE) == 0xFC);
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex("class=\"result__a\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>", System.Text.RegularExpressions.RegexOptions.Singleline)]
+    private static partial System.Text.RegularExpressions.Regex ResultLinkRegex();
+    [System.Text.RegularExpressions.GeneratedRegex("class=\"result__snippet\"[^>]*>(.*?)</a>", System.Text.RegularExpressions.RegexOptions.Singleline)]
+    private static partial System.Text.RegularExpressions.Regex SnippetRegex();
+    [System.Text.RegularExpressions.GeneratedRegex("<meta[^>]+charset=[\"']?([\\w-]+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    private static partial System.Text.RegularExpressions.Regex MetaCharsetRegex();
+    [System.Text.RegularExpressions.GeneratedRegex("<title[^>]*>(.*?)</title>", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline)]
+    private static partial System.Text.RegularExpressions.Regex TitleRegex();
+    [System.Text.RegularExpressions.GeneratedRegex("<(script|style|noscript|svg|head|nav|footer|iframe|form)\\b[^>]*>.*?</\\1\\s*>", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline)]
+    private static partial System.Text.RegularExpressions.Regex DropBlocksRegex();
+    [System.Text.RegularExpressions.GeneratedRegex("<(main|article)\\b[^>]*>(.*)</\\1\\s*>", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline)]
+    private static partial System.Text.RegularExpressions.Regex MainContentRegex();
+    [System.Text.RegularExpressions.GeneratedRegex("<!--.*?-->", System.Text.RegularExpressions.RegexOptions.Singleline)]
+    private static partial System.Text.RegularExpressions.Regex CommentRegex();
+    [System.Text.RegularExpressions.GeneratedRegex("<(br|/p|/div|/li|/h[1-6]|/tr|/section|/article|/pre|/blockquote)\\b[^>]*>", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    private static partial System.Text.RegularExpressions.Regex BlockTagRegex();
+    [System.Text.RegularExpressions.GeneratedRegex("<[^>]+>", System.Text.RegularExpressions.RegexOptions.Singleline)]
+    private static partial System.Text.RegularExpressions.Regex TagRegex();
+    [System.Text.RegularExpressions.GeneratedRegex("[ \\t\\r\\f\\v\\u00a0]+")]
+    private static partial System.Text.RegularExpressions.Regex SpacesRegex();
+    [System.Text.RegularExpressions.GeneratedRegex("\\n{3,}")]
+    private static partial System.Text.RegularExpressions.Regex BlankLinesRegex();
+}
 
 // 遊戲模式：卸載模型並停止 Ollama，讓出顯示卡與記憶體。
 // 閘道以 LocalSystem 執行，可以控制 SYSTEM 層級的 Ollama 排程工作。
