@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>旅遊剪輯 - AiLocal</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="travel">
+  <nav class="app-nav" aria-label="功能">
+    <span class="brand">AiLocal</span>
+    <a href="index.html">對話</a>
+    <a href="travel.html">旅遊剪輯</a>
+    <a href="stats.html">統計分析</a>
+  </nav>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="剪輯專案">
+      <button type="button" class="btn primary block" id="btnNewProject">＋ 新專案</button>
+      <ul class="chat-list" id="projectList"></ul>
+      <div class="sidebar-footer">
+        <div class="status" id="envStatus" role="status" aria-live="polite">檢查伺服器…</div>
+      </div>
+    </aside>
+
+    <main class="page" id="main">
+      <div class="empty" id="emptyState">
+        <h1>旅遊剪輯</h1>
+        <p>上傳旅途中拍的影片和照片，AI 會看過每段畫面、挑出精華、排好順序、配上字幕與音樂，輸出可以直接上傳的影片。</p>
+        <p>所有素材只存在你的伺服器上，不會上傳到外部。</p>
+        <button type="button" class="btn primary" id="btnNewProject2">＋ 建立第一個專案</button>
+      </div>
+
+      <div id="editor" hidden>
+        <header class="page-head">
+          <label for="txtTitle" class="sr-only">專案名稱</label>
+          <input type="text" id="txtTitle" class="title-input" maxlength="60">
+          <button type="button" class="btn danger" id="btnDeleteProject">刪除專案</button>
+        </header>
+
+        <section class="card" aria-labelledby="hClips">
+          <h2 id="hClips">1. 素材 <span class="muted" id="clipSummary"></span></h2>
+          <div class="dropzone" id="dropzone">
+            <p>把影片、照片拖曳到這裡，或
+              <label class="btn" for="fileClips">選擇檔案</label></p>
+            <input type="file" id="fileClips" multiple accept="video/*,image/*,.mts,.m2ts,.heic,.heif" hidden>
+            <p class="muted">支援 MP4、MOV、MTS、JPG、PNG、HEIC 等；手機直式影片、HDR 影片都可以。一次可選多個檔案。</p>
+          </div>
+          <ul class="uploads" id="uploads" aria-live="polite"></ul>
+          <ul class="clip-grid" id="clipGrid"></ul>
+          <div class="music-row">
+            <strong>背景音樂</strong>
+            <span id="musicInfo">未選擇</span>
+            <label class="btn" for="fileMusic">選擇音樂</label>
+            <input type="file" id="fileMusic" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.opus" hidden>
+            <button type="button" class="btn" id="btnRemoveMusic" hidden>移除音樂</button>
+            <span class="muted">請使用有授權的音樂（例如 YouTube 音效庫的免費音樂）</span>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="hSettings">
+          <h2 id="hSettings">2. 影片設定</h2>
+          <form id="settingsForm" class="settings-grid">
+            <label>畫面比例
+              <select name="aspect">
+                <option value="16:9">16:9 橫式（YouTube）</option>
+                <option value="9:16">9:16 直式（Shorts、Reels、TikTok）</option>
+                <option value="1:1">1:1 方形</option>
+              </select>
+            </label>
+            <label>目標長度（秒）
+              <input type="number" name="targetSeconds" min="10" max="600" step="5">
+            </label>
+            <label>風格
+              <select name="style">
+                <option value="lively">輕快（每段約 3 秒）</option>
+                <option value="warm">溫馨（每段約 4 秒）</option>
+                <option value="cinematic">電影感（每段約 5 秒）</option>
+              </select>
+            </label>
+            <label>轉場
+              <select name="transition">
+                <option value="crossfade">交叉溶接</option>
+                <option value="fadeblack">黑場淡入淡出</option>
+                <option value="none">直接切換</option>
+              </select>
+            </label>
+            <label>比例不同的素材
+              <select name="fitMode">
+                <option value="blur">完整保留＋模糊背景</option>
+                <option value="crop">裁切填滿畫面</option>
+              </select>
+            </label>
+            <label>每張照片（秒）
+              <input type="number" name="photoSeconds" min="1.5" max="10" step="0.5">
+            </label>
+            <label>現場聲音音量
+              <input type="range" name="originalVolume" min="0" max="1.5" step="0.05">
+            </label>
+            <label>背景音樂音量
+              <input type="range" name="musicVolume" min="0" max="1.5" step="0.05">
+            </label>
+            <label>看畫面的模型（需支援圖片）
+              <select name="visionModel" id="selVision"></select>
+            </label>
+            <label>寫腳本與字幕的模型
+              <select name="textModel" id="selText"></select>
+            </label>
+            <fieldset class="checks">
+              <legend class="sr-only">其他選項</legend>
+              <label class="check"><input type="checkbox" name="captions"> 字幕</label>
+              <label class="check"><input type="checkbox" name="showTitle"> 片頭標題</label>
+              <label class="check"><input type="checkbox" name="keepOriginalAudio"> 保留現場聲音</label>
+            </fieldset>
+          </form>
+          <p class="muted" id="settingsNote" role="status" aria-live="polite"></p>
+        </section>
+
+        <section class="card" aria-labelledby="hAi">
+          <h2 id="hAi">3. AI 剪輯</h2>
+          <div class="actions">
+            <button type="button" class="btn primary" id="btnAnalyze">① AI 看畫面</button>
+            <button type="button" class="btn primary" id="btnPlan">② 產生剪輯腳本</button>
+            <button type="button" class="btn" id="btnPreview">③ 快速預覽（低解析度）</button>
+            <button type="button" class="btn primary" id="btnRender">④ 輸出影片</button>
+            <button type="button" class="btn danger" id="btnCancel" hidden>■ 取消</button>
+          </div>
+          <div class="job" id="jobPanel" hidden>
+            <label for="jobProgress" class="sr-only">進度</label>
+            <progress id="jobProgress" max="1" value="0"></progress>
+            <div id="jobMessage" role="status" aria-live="polite"></div>
+            <details>
+              <summary>處理紀錄</summary>
+              <pre id="jobLog"></pre>
+            </details>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="hPlan">
+          <h2 id="hPlan">4. 剪輯腳本 <span class="muted" id="planInfo"></span></h2>
+          <p class="muted" id="planEmpty">按「產生剪輯腳本」讓 AI 挑選片段與寫字幕；也可以在下面手動加入片段。</p>
+          <label class="block-label">影片標題（片頭顯示）
+            <input type="text" id="planTitle" maxlength="40">
+          </label>
+          <div class="table-wrap">
+            <table class="seg-table">
+              <caption class="sr-only">片段清單，依播放順序排列</caption>
+              <thead>
+                <tr><th scope="col">#</th><th scope="col">畫面</th><th scope="col">素材</th><th scope="col">開始（秒）</th>
+                  <th scope="col">結束（秒）</th><th scope="col">長度</th><th scope="col">字幕</th><th scope="col"><span class="sr-only">操作</span></th></tr>
+              </thead>
+              <tbody id="segBody"></tbody>
+            </table>
+          </div>
+          <div class="actions">
+            <label for="selAddClip">加入片段</label>
+            <select id="selAddClip"></select>
+            <button type="button" class="btn" id="btnAddSeg">＋ 加入</button>
+            <span class="spacer"></span>
+            <span class="muted" id="planDirty" role="status" aria-live="polite"></span>
+            <button type="button" class="btn primary" id="btnSavePlan">儲存腳本</button>
+          </div>
+          <label class="block-label">影片說明（上傳 YouTube／IG 時使用）
+            <textarea id="planDesc" rows="3" maxlength="600"></textarea>
+          </label>
+          <label class="block-label">Hashtag（以空白分隔）
+            <input type="text" id="planTags">
+          </label>
+          <button type="button" class="btn" id="btnCopyDesc">複製說明與 Hashtag</button>
+        </section>
+
+        <section class="card" aria-labelledby="hOut">
+          <h2 id="hOut">5. 成品</h2>
+          <p class="muted" id="outEmpty">還沒有輸出的影片。</p>
+          <ul class="outputs" id="outputs"></ul>
+        </section>
+      </div>
+    </main>
+  </div>
+  <script type="module" src="travel.js"></script>
+</body>
+</html>

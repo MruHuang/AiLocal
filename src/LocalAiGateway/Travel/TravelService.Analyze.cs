@@ -1,0 +1,218 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
+
+namespace LocalAiGateway.Travel;
+
+/// <summary>旅遊剪輯：用視覺模型分析每段素材的畫面，給出描述、精彩分數與標籤。</summary>
+public sealed partial class TravelService
+{
+    public static readonly string[] SceneTags =
+        ["風景", "建築", "街景", "美食", "人物", "自拍", "交通", "夜景", "自然", "海邊", "室內", "購物", "動物", "文化", "活動", "其他"];
+
+    private static readonly JsonNode FramesSchema = JsonNode.Parse("""
+        {"type":"object","properties":{
+          "frames":{"type":"array","items":{"type":"object","properties":{
+            "index":{"type":"integer"},"description":{"type":"string"},"score":{"type":"integer"},
+            "tags":{"type":"array","items":{"type":"string"}}},
+            "required":["index","description","score","tags"]}},
+          "summary":{"type":"string"}},
+         "required":["frames","summary"]}
+        """)!;
+
+    private static readonly JsonNode SingleFrameSchema = JsonNode.Parse("""
+        {"type":"object","properties":{
+          "description":{"type":"string"},"score":{"type":"integer"},
+          "tags":{"type":"array","items":{"type":"string"}}},
+         "required":["description","score","tags"]}
+        """)!;
+
+    private const string AnalystSystemPrompt = "你是專業的旅遊影片剪輯助理，擅長判斷畫面是否適合放進旅遊精華影片。只輸出 JSON。";
+
+    public async Task AnalyzeAsync(TravelProject p, string model, bool force, JobContext job)
+    {
+        EnsureFfmpeg();
+        var dir = store.Dir(p.Id);
+        List<TravelClip> todo;
+        lock (p) todo = p.Clips.Where(c => force || c.Frames.Count == 0 || c.Frames.Any(f => f.Desc is null)).ToList();
+        if (todo.Count == 0)
+        {
+            job.Update(1, "所有素材都分析過了（要重做請勾選「全部重新分析」）");
+            return;
+        }
+
+        var failed = 0;
+        for (var i = 0; i < todo.Count; i++)
+        {
+            job.Token.ThrowIfCancellationRequested();
+            var clip = todo[i];
+            job.Update((double)i / todo.Count, $"分析素材 {i + 1}/{todo.Count}：{clip.OriginalName}");
+
+            var frames = await ExtractAnalysisFramesAsync(dir, clip, job.Token);
+            if (frames.Count == 0)
+            {
+                job.Log($"{clip.OriginalName}：擷取畫面失敗，略過");
+                continue;
+            }
+            string? summary = null;
+            try
+            {
+                summary = await DescribeAsync(dir, model, clip, frames, job);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)
+            {
+                if (ex.Message.Contains(OllamaApi.MissingModelHint)) throw new TravelException(ex.Message);
+                failed++;
+                job.Log($"{clip.OriginalName}：AI 分析失敗（{ex.Message}），先給預設分數");
+            }
+            lock (p)
+            {
+                clip.Frames = frames;
+                clip.Summary = summary;
+            }
+            store.Save(p);
+        }
+        job.Update(1, failed == 0 ? $"共 {todo.Count} 段素材" : $"其中 {failed} 段 AI 看不出結果（可再按一次「AI 看畫面」重試）");
+    }
+
+    private async Task<List<TravelFrame>> ExtractAnalysisFramesAsync(string dir, TravelClip clip, CancellationToken ct)
+    {
+        var times = new List<double>();
+        if (clip.Kind == "image")
+        {
+            times.Add(0);
+        }
+        else
+        {
+            // 約每 5 秒一張，最多 10 張，取每一段的中間點
+            var k = Math.Clamp((int)Math.Ceiling(clip.Duration / 5.0), 1, 10);
+            for (var i = 0; i < k; i++) times.Add(Math.Round(clip.Duration * (i + 0.5) / k, 2));
+        }
+
+        var framesDir = Path.Combine(dir, "frames");
+        Directory.CreateDirectory(framesDir);
+        foreach (var old in Directory.EnumerateFiles(framesDir, clip.Id + "_*.jpg")) TryDelete(old);
+
+        var frames = new List<TravelFrame>();
+        for (var i = 0; i < times.Count; i++)
+        {
+            var rel = $"frames/{clip.Id}_{i + 1:00}.jpg";
+            if (await ExtractFrameAsync(dir, clip, times[i], rel, 640, ct))
+                frames.Add(new TravelFrame { T = times[i], File = rel });
+        }
+        return frames;
+    }
+
+    private async Task<string?> DescribeAsync(string dir, string model, TravelClip clip, List<TravelFrame> frames, JobContext job)
+    {
+        var images = new List<string>();
+        foreach (var f in frames)
+            images.Add(Convert.ToBase64String(await File.ReadAllBytesAsync(Path.Combine(dir, f.File), job.Token)));
+
+        var context = clip.Kind == "image"
+            ? "1 張旅遊照片"
+            : $"同一段旅遊影片（長 {clip.Duration.ToString("0.#", CultureInfo.InvariantCulture)} 秒）依時間順序擷取的 {frames.Count} 張畫面";
+        if (clip.TakenAt is { } at) context += $"，拍攝時間 {at:yyyy-MM-dd HH:mm}";
+
+        var prompt = $"""
+            以下是{context}。請針對每張圖片（依順序編號 1～{frames.Count}）：
+            1. description：用繁體中文描述畫面重點，25 字以內（地點類型、景物、人物動作）。
+            2. score：0～10 的「適合放進旅遊精華影片」分數。構圖好、清晰、光線佳、有代表性的景點、美食、人物互動或動態畫面給高分；模糊、晃動、過暗、過曝、拍到地板或手指、沒有主題的畫面給低分。
+            3. tags：1～3 個標籤，只能從這些選：{string.Join("、", SceneTags)}。
+            最後用 summary 以一句繁體中文（30 字以內）總結這段素材。只輸出 JSON。
+            """;
+
+        try
+        {
+            var content = await ollama.ChatAsync(model,
+            [
+                new { role = "system", content = AnalystSystemPrompt },
+                new { role = "user", content = prompt, images }
+            ], FramesSchema, 0.2, 16384, TimeSpan.FromMinutes(6), job.Token);
+            var json = OllamaApi.ParseJsonLoose(content) ?? throw new InvalidOperationException("模型沒有回傳 JSON");
+            ApplyFrameResults(frames, json["frames"] as JsonArray);
+            return Clean(Text(json["summary"]), 60);
+        }
+        catch (InvalidOperationException ex) when (frames.Count > 1 && !ex.Message.Contains(OllamaApi.MissingModelHint))
+        {
+            // 部分視覺模型一次只能看一張圖：改成逐張分析
+            job.Log($"{clip.OriginalName}：一次多張圖片失敗（{Short(ex.Message)}），改為逐張分析");
+        }
+
+        for (var i = 0; i < frames.Count; i++)
+        {
+            job.Token.ThrowIfCancellationRequested();
+            var single = $"""
+                這是一段旅遊影片中的畫面。請用 description 以繁體中文描述畫面重點（25 字以內）；
+                score 給 0～10 的「適合放進旅遊精華影片」分數（清晰、構圖好、有代表性給高分；模糊、晃動、過暗、沒有主題給低分）；
+                tags 給 1～3 個標籤，只能從這些選：{string.Join("、", SceneTags)}。只輸出 JSON。
+                """;
+            var content = await ollama.ChatAsync(model,
+            [
+                new { role = "system", content = AnalystSystemPrompt },
+                new { role = "user", content = single, images = new[] { images[i] } }
+            ], SingleFrameSchema, 0.2, 16384, TimeSpan.FromMinutes(4), job.Token); // 與其他請求相同的 num_ctx，避免模型重新載入
+            if (OllamaApi.ParseJsonLoose(content) is JsonObject o) ApplyFrame(frames[i], o);
+        }
+        var best = frames.Where(f => f.Desc is not null).OrderByDescending(f => f.Score).FirstOrDefault();
+        return best?.Desc;
+    }
+
+    private static void ApplyFrameResults(List<TravelFrame> frames, JsonArray? items)
+    {
+        if (items is null) return;
+        // 有些模型從 0 開始編號
+        var zeroBased = items.Any(x => x is JsonObject o && Number(o["index"]) == 0);
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (items[i] is not JsonObject o) continue;
+            var n = Number(o["index"]);
+            var idx = n is null ? i : (int)n.Value - (zeroBased ? 0 : 1);
+            if (idx < 0 || idx >= frames.Count) idx = i;
+            if (idx < frames.Count) ApplyFrame(frames[idx], o);
+        }
+    }
+
+    private static void ApplyFrame(TravelFrame f, JsonObject o)
+    {
+        f.Desc = Clean(Text(o["description"]), 40) ?? "";
+        f.Score = (int)Math.Clamp(Math.Round(Number(o["score"]) ?? 5), 0, 10);
+        f.Tags = (o["tags"] as JsonArray ?? [])
+            .Select(t => Clean(Text(t), 8))
+            .Where(t => !string.IsNullOrEmpty(t))
+            .Select(t => t!)
+            .Distinct()
+            .Take(3)
+            .ToList();
+    }
+
+    // ---- 讀取模型回傳 JSON 的小工具（型別不一定可靠：分數可能是字串或小數） ----
+
+    private static string? Text(JsonNode? n) => n switch
+    {
+        null => null,
+        JsonValue v when v.TryGetValue<string>(out var s) => s,
+        JsonValue v => v.ToJsonString(),
+        _ => null
+    };
+
+    private static double? Number(JsonNode? n)
+    {
+        if (n is not JsonValue v) return null;
+        if (v.TryGetValue<double>(out var d)) return d;
+        if (v.TryGetValue<int>(out var i)) return i;
+        if (v.TryGetValue<long>(out var l)) return l;
+        return v.TryGetValue<string>(out var s) && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var p) ? p : null;
+    }
+
+    /// <summary>去掉換行、引號與控制字元並限制長度。</summary>
+    private static string? Clean(string? s, int max)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return null;
+        var chars = s.Where(c => !char.IsControl(c) && c is not '"' and not '「' and not '」' and not '“' and not '”').ToArray();
+        var t = new string(chars).Trim();
+        if (t.Length == 0) return null;
+        return t.Length > max ? t[..max] : t;
+    }
+
+    private static string Short(string s) => s.Length > 80 ? s[..80] + "…" : s;
+}

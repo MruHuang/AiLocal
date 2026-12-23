@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using LocalAiGateway;
+using LocalAiGateway.Travel;
 using Microsoft.AspNetCore.Http.Features;
 
 // 以執行檔所在資料夾為根目錄，作為 Windows 服務執行時才找得到 appsettings 與 wwwroot
@@ -32,6 +34,15 @@ builder.Services.AddCors(c => c.AddDefaultPolicy(p =>
     p.AllowAnyHeader().AllowAnyMethod();
 }));
 
+// 旅遊剪輯（FFmpeg + 視覺模型）
+builder.Services.AddSingleton(builder.Configuration.GetSection("Travel").Get<TravelOptions>() ?? new TravelOptions());
+builder.Services.AddSingleton<OllamaApi>();
+builder.Services.AddSingleton<MediaTokens>();
+builder.Services.AddSingleton<TravelStore>();
+builder.Services.AddSingleton<FfmpegTools>();
+builder.Services.AddSingleton<TravelJobs>();
+builder.Services.AddSingleton<TravelService>();
+
 var app = builder.Build();
 var log = app.Services.GetRequiredService<RequestLog>();
 
@@ -40,13 +51,20 @@ app.Use(async (ctx, next) =>
 {
     var sw = Stopwatch.StartNew();
     await next();
-    if (ctx.Request.Path.StartsWithSegments("/v1") || ctx.Request.Path.StartsWithSegments("/api"))
-        log.Write($"{ctx.Connection.RemoteIpAddress} {ctx.Request.Method} {ctx.Request.Path} {ctx.Response.StatusCode} {sw.ElapsedMilliseconds}ms");
+    var p = ctx.Request.Path;
+    // 旅遊剪輯只記錄會改變資料的操作（網頁每秒輪詢進度的 GET 不記）
+    if (p.StartsWithSegments("/v1") || p.StartsWithSegments("/api") ||
+        (p.StartsWithSegments("/gateway/travel") && !HttpMethods.IsGet(ctx.Request.Method)))
+        log.Write($"{ctx.Connection.RemoteIpAddress} {ctx.Request.Method} {p} {ctx.Response.StatusCode} {sw.ElapsedMilliseconds}ms");
 });
 
 app.UseCors();
 app.UseDefaultFiles();
-app.UseStaticFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    // 頁面拆成多個 JS 模組：每次向伺服器確認版本（沒變只回 304），升級後不會新舊檔混用
+    OnPrepareResponse = ctx => ctx.Context.Response.Headers.CacheControl = "no-cache"
+});
 
 // 驗證：/v1 與 /api 需要 API Key（本機可設定免 Key）
 app.Use(async (ctx, next) =>
@@ -100,6 +118,9 @@ app.MapGet("/gateway/info", (HttpContext ctx) => Results.Ok(new
     machine = Environment.MachineName
 }));
 
+app.MapCatalogEndpoints();
+app.MapTravelEndpoints();
+
 // 反向代理到 Ollama：/v1/*（OpenAI 相容）與 /api/*（Ollama 原生）
 app.Map("/v1/{**rest}", Proxy);
 app.Map("/api/{**rest}", Proxy);
@@ -115,6 +136,7 @@ static async Task Proxy(HttpContext ctx, IHttpClientFactory factory)
     if (ctx.Request.ContentLength > 0 || ctx.Request.Headers.TransferEncoding.Count > 0)
     {
         req.Content = new StreamContent(ctx.Request.Body);
+        if (ctx.Request.ContentLength is long length) req.Content.Headers.ContentLength = length; // 長度已知就照轉，不改用 chunked
         if (ctx.Request.ContentType is { } ct) req.Content.Headers.TryAddWithoutValidation("Content-Type", ct);
     }
     foreach (var h in new[] { "Accept", "User-Agent" })

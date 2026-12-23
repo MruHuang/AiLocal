@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>統計分析 - AiLocal</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <nav class="app-nav" aria-label="功能">
+    <span class="brand">AiLocal</span>
+    <a href="index.html">對話</a>
+    <a href="travel.html">旅遊剪輯</a>
+    <a href="stats.html">統計分析</a>
+  </nav>
+  <main class="page stats-page" id="main">
+    <section class="card" aria-labelledby="hData">
+      <h1 id="hData">統計分析</h1>
+      <p class="muted">上傳 CSV / Excel，或直接從 Excel 複製貼上。數字由程式精確計算（年增率、趨勢、季節性、異常值、相關係數），AI 只負責解讀與撰寫報告；資料不會離開你的伺服器。</p>
+      <div class="dropzone" id="dropzone">
+        <p>把檔案拖曳到這裡，或 <label class="btn" for="fileData">選擇檔案</label>
+          <button type="button" class="btn" id="btnSample">載入範例資料</button></p>
+        <input type="file" id="fileData" accept=".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.ods" hidden>
+        <p class="muted">支援 CSV（UTF-8、Big5）、TSV、Excel；可處理民國年、標題列、單位與附註列、兩層表頭、期間在表頭的表格。</p>
+      </div>
+      <details id="pasteBox">
+        <summary>貼上表格</summary>
+        <label for="txtPaste" class="sr-only">貼上表格內容</label>
+        <textarea id="txtPaste" rows="6" placeholder="從 Excel 或網頁複製表格後貼在這裡"></textarea>
+        <button type="button" class="btn" id="btnParsePaste">分析貼上的資料</button>
+      </details>
+      <div class="actions" id="dataInfoBar" hidden>
+        <span id="dataInfo" role="status" aria-live="polite"></span>
+        <label for="selSheet" id="lblSheet" hidden>工作表</label>
+        <select id="selSheet" hidden></select>
+        <button type="button" class="btn" id="btnTranspose" aria-pressed="false">行列互換</button>
+      </div>
+      <ul class="warnings" id="warnings"></ul>
+    </section>
+
+    <div id="results" hidden>
+      <section class="card" aria-labelledby="hKpi">
+        <h2 id="hKpi">重點數字</h2>
+        <div class="kpis" id="kpis"></div>
+        <h3>自動摘要（程式產生，不經 AI）</h3>
+        <ul class="summary-list" id="summaryList"></ul>
+      </section>
+
+      <section class="card" aria-labelledby="hChart">
+        <h2 id="hChart">圖表</h2>
+        <div id="tsControls">
+          <fieldset class="series-picker">
+            <legend>顯示的指標（最多 8 個）</legend>
+            <div id="seriesPicker"></div>
+          </fieldset>
+          <div class="actions">
+            <span>數值</span>
+            <div class="segmented" role="group" aria-label="數值顯示方式">
+              <button type="button" class="btn" id="btnRaw" aria-pressed="true">原始值</button>
+              <button type="button" class="btn" id="btnIndex" aria-pressed="false">指數化（第一期 = 100）</button>
+            </div>
+            <button type="button" class="btn" id="btnLineTable" aria-pressed="false">以表格檢視</button>
+          </div>
+        </div>
+        <div class="chart-wrap" id="lineWrap"></div>
+        <div class="legend" id="lineLegend"></div>
+        <div class="table-wrap" id="lineTable" hidden></div>
+
+        <div id="yoyBlock">
+          <h3 id="hYoy">年增率</h3>
+          <div class="actions">
+            <label for="selYoy">指標</label>
+            <select id="selYoy"></select>
+            <button type="button" class="btn" id="btnYoyTable" aria-pressed="false">以表格檢視</button>
+          </div>
+          <div class="chart-wrap" id="yoyWrap"></div>
+          <div class="table-wrap" id="yoyTable" hidden></div>
+        </div>
+
+        <div id="catBlock">
+          <div class="actions">
+            <label for="selMeasure">欄位</label>
+            <select id="selMeasure"></select>
+            <button type="button" class="btn" id="btnCatTable" aria-pressed="false">以表格檢視</button>
+          </div>
+          <div class="chart-wrap" id="catWrap"></div>
+          <div class="table-wrap" id="catTable" hidden></div>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="hStats">
+        <h2 id="hStats">統計摘要表</h2>
+        <div class="table-wrap" id="statsTable"></div>
+        <div id="corrBlock">
+          <h3>相關係數</h3>
+          <p class="muted">r 越接近 ±1 表示兩者同步變動越明顯；「變動 r」用每期變動計算，較不受共同趨勢影響。相關不等於因果。</p>
+          <div class="table-wrap" id="corrTable"></div>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="hAi">
+        <h2 id="hAi">AI 分析報告</h2>
+        <div class="actions">
+          <label for="selModel">模型</label>
+          <select id="selModel"></select>
+          <label class="check"><input type="checkbox" id="chkThink"> 深入思考（較慢）</label>
+          <button type="button" class="btn primary" id="btnReport">產生分析報告</button>
+          <button type="button" class="btn danger" id="btnStop" hidden>■ 停止</button>
+        </div>
+        <p class="muted" id="aiNote" role="status" aria-live="polite"></p>
+        <article class="report" id="report"></article>
+        <div class="actions" id="reportActions" hidden>
+          <button type="button" class="btn" id="btnCopyReport">複製報告</button>
+          <button type="button" class="btn" id="btnDownloadReport">下載 Markdown</button>
+        </div>
+        <form class="followup" id="followForm" hidden>
+          <label for="txtFollow">追問（AI 會根據同一份統計結果回答）</label>
+          <div class="actions">
+            <input type="text" id="txtFollow" placeholder="例如：哪個指標最值得注意？去年同期為什麼比較高？">
+            <button type="submit" class="btn primary" id="btnFollow">送出</button>
+          </div>
+        </form>
+      </section>
+    </div>
+  </main>
+
+  <div class="tooltip" id="tooltip" role="presentation" hidden></div>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
+  <script type="module" src="stats.js"></script>
+</body>
+</html>
