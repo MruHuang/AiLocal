@@ -4,7 +4,7 @@
  *
  * 用法：
  *   var ai = AiLocalClient.create({ server: 'http://192.168.1.10:8686', apiKey: 'sk-local-xxx' });
- *   ai.chat({ model: 'qwen2.5-coder:14b', messages: [...], onToken: function (t) { ... } })
+ *   ai.chat({ model: 'qwen3.5:9b', messages: [...], onToken: function (t) { ... } })
  *     .then(function (fullText) { ... });
  */
 (function (root) {

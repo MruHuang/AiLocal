@@ -1,69 +1,118 @@
-# AiLocal — Claude 工作筆記
+# AiLocal — 給 Claude Code 的專案說明
 
-本機 AI 模型伺服器：Ollama（127.0.0.1:11434）+ .NET 8 閘道 `LocalAiGateway`（:8686，API Key、網頁介面、OpenAI 相容 API）。架構與使用方式見 [README.md](README.md)。
+Claude Code 每次開啟本專案都會自動讀這份檔案。內容是架構、慣例、測試方式，以及目前進度與下一步，換一台電腦也能接續工作。使用者以繁體中文溝通。
 
-## 本機環境（這台電腦）
+## 專案概要
 
-- GPU：NVIDIA RTX 4070 SUPER 12GB（另有 AMD 內顯，Ollama 會自動略過）
-- 系統記憶體：31 GB → 安裝程式會依 `minRamGB` 判斷，跳過 `qwen3-coder:30b`（需要 32GB）
-- C 槽約 358 GB 可用
-- 沒有安裝 `gh` CLI 和系統層級的 .NET SDK；安裝程式會把 .NET 8 SDK 放在 `C:\AiLocal\.dotnet-sdk`
-- 使用者的 GitHub 帳號是 MruHuang，git email 是 mruskylink@gmail.com
+Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使用：
 
-## 安裝狀態（2026-10-17 20:40 的紀錄）
+- **Ollama** 免安裝版：`C:\AiLocal\ollama`，排程 `AiLocal-Ollama`，只聽 `127.0.0.1:11434`；參數在 `start-ollama.cmd`（上下文 16384、KV q8_0、最多同時載入 3 個模型）。
+- **閘道** `src/LocalAiGateway`（.NET 8，Windows 服務 `LocalAiGateway`，`:8686`）：API Key 驗證（本機可免 Key）、錯誤次數鎖定、CORS、轉送 `/v1/*` 與 `/api/*` 到 Ollama、提供網頁、聯網搜尋、服務開關。
+- **網頁** `wwwroot`：對話 `index.html`、旅遊剪輯 `travel.html`、統計分析 `stats.html`、VS Code 連線教學 `guide.html`。
+- **安裝** `install.ps1`（`install.cmd` 以系統管理員執行）、`uninstall.ps1`、`scripts/setup-vscode.ps1`（產生 Continue 擴充設定；閘道也在 `/setup-vscode.ps1` 提供下載）。
+- **模型目錄** `models.json`：`role`（main、autocomplete、embed、coder-max、general、reasoning、coder）決定網頁、旅遊剪輯、統計分析與 VS Code 的預設模型；`minRamGB` 讓安裝程式略過記憶體不夠的模型；`retired` 是被取代的舊模型（只提示 `ollama rm`，不自動刪）；Ollama 低於 `minOllamaVersion` 時安裝程式會自動更新。
 
-- 2026-10-17 20:09～20:35 用系統管理員身分執行並**全部完成**：
-  `install.ps1 -Models qwen2.5-coder:14b,qwen2.5-coder:1.5b-base,nomic-embed-text`
-- 驗證通過：3 個模型、`LocalAiGateway` 服務 Running、`/health` 正常、聊天測試成功（qwen2.5-coder:14b 100% GPU）、VS Code Continue 已設定
-- 區網位址：http://192.168.x.x:8686
-- 防火牆：使用者選擇照原腳本，對所有網路類型開放 TCP 8686
-- 2026-10-17 20:43～21:28 再執行 `install.ps1 -SkipVSCode -Models qwen3:14b,deepseek-r1:14b,gpt-oss:20b`：三個模型都裝好，聊天測試通過（gpt-oss:20b 約 27% 在 CPU、73% 在 GPU）
-- 同一次執行也部署了閘道修正：回應補上 `charset=utf-8`（修正 PowerShell 5.1 中文亂碼），已驗證有效
-- 目前沒裝：`qwen3-coder:30b`（記憶體不足 32GB，安裝程式會自動略過）、`llama3.1:8b`（使用者沒選）
+## 主要檔案
 
-**接手時請先確認目前狀態**（上面的資訊可能已經過時）：
+| 路徑 | 內容 |
+|---|---|
+| `src/LocalAiGateway/Program.cs` | 啟動、驗證（`AuthGuard`）、轉送 Ollama、靜態檔（`Cache-Control: no-cache`）、聯網搜尋（`WebTools`）、服務開關（`PowerControl`）、`/setup-vscode.ps1` |
+| `CatalogEndpoints.cs`、`OllamaApi.cs` | `/gateway/catalog`（models.json）、`/gateway/models`（已安裝模型與 capabilities）；呼叫 Ollama 的共用程式 |
+| `Travel/TravelEndpoints.cs` | `/gateway/travel/*` API；素材與成品經 `/travel-media/*`（HMAC token） |
+| `Travel/TravelStore.cs`、`TravelJobs.cs` | 專案存成 JSON；分析、腳本、輸出在背景工作執行（可取消） |
+| `Travel/TravelService.*.cs` | Media（上傳、ffprobe、縮圖、EXIF）、Analyze（看圖模型評分）、Plan（AI 或依分數排腳本）、Render（FFmpeg 輸出） |
+| `Travel/FfmpegTools.cs`、`ExifReader.cs` | 執行 FFmpeg、偵測 NVENC、讀取照片拍攝時間與方向 |
+| `wwwroot/common.js` | 頁面共用模組：設定、API、`streamChat`（原生 `/api/chat`，可控制 `think`、可帶 `tools`）、模型挑選 |
+| `wwwroot/app.js` | 對話頁：圖片附件、思考切換、聯網搜尋的工具呼叫迴圈、服務開關 |
+| `wwwroot/stats-core.js` | 統計引擎（純函式、無 DOM）：表格解析、統計、自動摘要、給 AI 的提示 |
+| `tests/stats-core.test.mjs` | 統計引擎單元測試（不需套件） |
+| `docs/ROADMAP.md` | 接下來的功能規劃與順序（階段 0～5）、伺服器硬體與模型分工 |
+
+## 開發慣例
+
+- 介面文字與文件用繁體中文。
+- 這個 repo 是公開的：伺服器 IP、API Key、帳密、token 一律不寫進檔案或 commit（伺服器的位址記在 Claude 的本機記憶，不在這裡）。
+- 前端用原生 ES module，不用框架、不加全域變數；使用者資料用 `textContent` 或 `escapeHtml`，Markdown 一律經 DOMPurify。圖表是自繪 SVG：有鍵盤操作與表格檢視，配色在 `style.css` 的 `--chart-*`（淺色、深色各一組）。
+- `.ps1` 必須是 **UTF-8 含 BOM**，而且要能在 Windows PowerShell 5.1 執行；`.cmd`、`.ps1` 由 `.gitattributes` 在 checkout 時轉成 CRLF。
+- 統計數字一律由 `stats-core.js` 計算，AI 只負責解讀與撰寫報告。改了統計引擎就跑單元測試。
+- 旅遊剪輯的 FFmpeg 參數在 `TravelService.Render.cs`：有 NVIDIA 時用 `h264_nvenc`（驅動 610 以上），失敗自動改用 `libx264`。FFmpeg 9.x 已移除 `-filter_complex_script`，濾鏡字串直接放在 `-filter_complex`。
+- 提示詞：看畫面在 `TravelService.Analyze.cs`、剪輯腳本在 `TravelService.Plan.cs`、統計報告是 `stats-core.js` 的 `REPORT_SYSTEM_PROMPT`、聯網搜尋是 `app.js` 的 `webPrompt()`。
+- 伺服器設定在 `C:\AiLocal\gateway\appsettings.Production.json`（`Gateway`、`Travel` 區段）；安裝程式會合併並保留既有內容（包含多組 API Key）。
+
+## 閘道的附加功能
+
+**聯網搜尋**（對話頁的「🌐 聯網搜尋」；使用者要求由伺服器自己抓，不用第三方 API）
+
+- `POST /gateway/web/search`（抓 DuckDuckGo HTML 結果頁，不是正式 API，日後可能失效）、`POST /gateway/web/fetch`（下載網頁轉純文字，優先取 `<main>/<article>`）。
+- `web` HttpClient 的 ConnectCallback 會擋內部網路位址（SSRF 防護）。
+- `app.js` 用原生 `/api/chat` 的 `tools` 跑工具呼叫迴圈（最多 4 輪），工具結果以 `{role:'tool', tool_name, content}` 回給模型。
+- 三種後備：模型把工具呼叫寫成內文 JSON 時另外解析（`TEXT_TOOL_CALL`）；模型沒有 `tools` 能力、或 Ollama 回 400「does not support tools」時改走「先搜尋、讀前兩個網頁再回答」；模型沒查就回「無法上網」（`WEB_REFUSAL`）也改走這個流程。
+
+**服務開關（遊戲模式）**
+
+- `GET /gateway/power`；`POST /gateway/power/{pause|resume|unload}`（只限 localhost）。網頁上的開關一律打目前開啟的網址，不用設定裡的伺服器位址。
+- 暫停 = 寫入 `C:\AiLocal\gateway\paused.flag` + 停用並結束 `AiLocal-Ollama` 排程工作 + 結束 ollama 程序；閘道對 `/v1`、`/api`、`/gateway/models` 回應 503。重新開機也維持暫停。
+- 如果網頁打不開但需要恢復：刪除 `paused.flag`，再用系統管理員身分執行 `schtasks /Change /TN AiLocal-Ollama /ENABLE` 和 `schtasks /Run /TN AiLocal-Ollama`。
+
+**VS Code 連線教學** `guide.html`：依 `/gateway/catalog` 與 `/gateway/models` 產生一行指令與手動設定的 YAML。`/setup-vscode.ps1` 會去掉 BOM 再提供腳本，其他電腦用 `& ([scriptblock]::Create((irm ...)))` 執行（這種執行方式沒有 `$PSScriptRoot`）。
+
+**驗證與鎖定**：只有 loopback（localhost / 127.0.0.1）算本機、可免 Key；在伺服器上用區網位址開網頁也需要 Key。帶錯 Key 10 次鎖定該 IP 15 分鐘（紀錄在記憶體，重啟服務就清除），沒帶 Key 不計入。
+
+## 建置與測試
 
 ```powershell
-Get-Content C:\AiLocal\install.log -Tail 30 -Encoding UTF8
-Get-Service LocalAiGateway
-Invoke-RestMethod http://localhost:8686/health
-Invoke-RestMethod http://127.0.0.1:11434/api/tags | % models | select name
+dotnet build src/LocalAiGateway -c Release
+dotnet build samples/csharp -c Release
+node tests/stats-core.test.mjs
+Get-ChildItem src/LocalAiGateway/wwwroot -Filter *.js | ForEach-Object { node --check $_.FullName }
 ```
 
-也可以看桌面上的 `AiLocal-安裝結果.txt`（監控腳本跑完後才會產生）。
+CI（`.github/workflows/build.yml`）在 push 到 main 與 PR 時執行上面這些檢查，並用 Windows PowerShell 解析所有 `.ps1`。
 
-## 背景監控腳本
+2026-12 的旅遊剪輯與統計分析是在沒有 Ollama 與 NVIDIA 的開發機上驗證的：用 Python 標準函式庫寫的模擬 Ollama（回應 `/api/tags`、`/api/show`、`/api/chat`）、發行到暫存資料夾的閘道（環境變數 `Gateway__OllamaUrl`、`Travel__WorkDirectory`、`Travel__FfmpegPath`），再以 DevTools protocol 操作 headless Edge 實測三個頁面。這些測試腳本沒有放進專案；在伺服器上可以直接用真的 Ollama 測。
 
-- `C:\Users\mrusk\AiLocal-watch.ps1`（不在這個 repo 裡），在一個縮小的 PowerShell 視窗中執行
-- 它會等 `install.log` 出現「安裝完成」或 transcript 結束，最多等 4 小時，然後驗證以下項目：Ollama 模型清單、服務狀態、`/health`、一次 `qwen2.5-coder:14b` 中文聊天
-- 結果寫到 `%USERPROFILE%\Desktop\AiLocal-安裝結果.txt`，接著跳出通知、開啟結果檔；全部通過時還會開啟 http://localhost:8686
-- 結果檔中標示 `[X]` 的項目就是失敗的項目
+## 伺服器（使用者桌機，這個 repo 的工作目錄就在伺服器上）
 
-## 待辦
+- 硬體：NVIDIA RTX 4070 SUPER 12GB（另有 AMD 內顯，Ollama 會自動略過）、Ryzen 7 9800X3D、實際安裝記憶體 32 GB（系統顯示 31 GB）。
+- 沒有安裝 `gh` CLI、Node.js 和系統層級的 .NET SDK；安裝程式把 .NET 8 SDK 放在 `C:\AiLocal\.dotnet-sdk`，本機建置用 `C:\AiLocal\.dotnet-sdk\dotnet.exe`。JS 檢查可以借用 VS Code 內附的 Node：設定環境變數 `ELECTRON_RUN_AS_NODE=1` 後，用 `%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe` 代替 `node`（ES module 的語法檢查要寫成 `--input-type=module --check < 檔案`）；CI 也會跑同樣的檢查。
+- 要實測網頁但不想動到正式服務時：把閘道發行到暫存資料夾，設定環境變數 `Urls=http://127.0.0.1:8687`、`Travel__WorkDirectory`、`DOTNET_ROOT=C:\AiLocal\.dotnet-sdk` 後執行，它會連到同一個 Ollama。不要在測試用的閘道按「暫停 AI」，那會把正式的 Ollama 也停掉。
+- GitHub 帳號 MruHuang。
+- 防火牆：對所有網路類型開放 TCP 8686（使用者的選擇）。
+- `appsettings.Production.json` 有多組 API Key（第一組同 `API_KEY.txt`）；這兩個檔案只有系統管理員和 SYSTEM 能讀取。
 
-1. ~~確認安裝和驗證都通過~~（2026-10-17 已完成）；日後出問題看 `C:\AiLocal\install.log`、`C:\AiLocal\ollama.log`、`C:\AiLocal\gateway\logs`
-2. ~~補裝其他模型~~（2026-10-17 已完成）
-3. 測試 VS Code Continue 擴充（側欄對話、Tab 自動補完）
-6. 2026-10-18 已部署網頁聊天的「🌐 聯網搜尋」（使用者要求由伺服器自己抓，不用第三方 API）
-   - 閘道 `POST /gateway/web/search`（抓 DuckDuckGo HTML 結果頁，不是正式 API，日後可能失效）、`POST /gateway/web/fetch`（下載網頁轉純文字，優先取 `<main>/<article>`）
-   - `web` HttpClient 的 ConnectCallback 會擋內部網路位址（SSRF 防護）
-   - 前端 `app.js` 跑工具呼叫迴圈（最多 4 輪）。qwen2.5-coder 會把工具呼叫寫成內文 JSON，要另外解析；deepseek-r1 雖回報支援 tools 但不會呼叫，所以直接走「先搜尋再回答」；其他模型如果沒查就回「無法上網」也會改走這個流程
-   - 實測：qwen3 / qwen2.5-coder / deepseek-r1 / gpt-oss 都能查到資料並附上來源
-5. 2026-10-18 已部署服務開關（遊戲模式），實測通過：暫停後顯示卡用量從約 10GB 降到 1.1GB（桌面本身），等 90 秒 Ollama 也沒有被排程工作重新啟動；啟動約 5 秒
-   - API：`GET /gateway/power`；`POST /gateway/power/{pause|resume|unload}`（只限 localhost）
-   - 暫停 = 寫入 `C:\AiLocal\gateway\paused.flag` + 停用並結束 `AiLocal-Ollama` 排程工作 + 結束 ollama 程序；閘道對 /v1、/api 回應 503
-   - 如果網頁打不開但需要恢復：刪除 `paused.flag`，再用系統管理員身分執行 `schtasks /Change /TN AiLocal-Ollama /ENABLE` 和 `schtasks /Run /TN AiLocal-Ollama`
-4. 2026-10-18 已部署網頁教學 `guide.html`（側欄「📖 VS Code 連線教學」）；閘道的 `/setup-vscode.ps1` 會去掉 BOM 再提供腳本，讓其他電腦可以用一行 `& ([scriptblock]::Create((irm ...)))` 完成設定。已在隔離的 USERPROFILE 下實測成功
+**接手時先確認目前狀態**（下面的進度可能已經過時）：
 
-## 注意事項
+```powershell
+Get-Content C:\AiLocal\install.log -Tail 30 -Encoding UTF8   # 會印出 API Key，不要貼到任何地方
+Get-Service LocalAiGateway
+Invoke-RestMethod http://localhost:8686/health
+Invoke-RestMethod http://localhost:8686/gateway/models | select name, sizeGB
+```
 
-- `install.ps1` 需要系統管理員權限，執行時會跳出 UAC 視窗，必須由使用者按「是」；提升權限後會在另一個視窗執行，Claude 看不到畫面，只能從 `install.log` 追蹤進度
-- 用一般權限執行 `Get-ScheduledTask AiLocal-Ollama` 會顯示找不到，因為那是 SYSTEM 層級的排程工作，不代表沒建立
-- Ollama 下載模型時會先預留完整大小的 `-partial` 檔案，所以從檔案大小看不出進度；要看下載進度，請改量網路流量
-- `install.log` 裡 Ollama 剛啟動時出現的「作業已逾時」是重試過程，不是錯誤
-- 只有 loopback（localhost / 127.0.0.1）算本機；在伺服器上開 `http://192.168.x.x:8686` 也需要 API Key。帶錯 Key 10 次會鎖定該 IP 15 分鐘（鎖定紀錄存在記憶體，重啟服務就會清除）；2026-10-18 已修正成沒帶 Key 不計入
-- 2026-10-18 `appsettings.Production.json` 共有 4 組 Key：原本那組（同 `API_KEY.txt`）+ 使用者要求新增的 3 組。`install.ps1` 已改成重跑時保留所有 Key 和其他設定（原本只留第一組）
-- 用 PowerShell 5.1 以系統管理員身分改這個 JSON 時，`Get-Content` 讀到的字串帶有 PSPath 等屬性，`ConvertTo-Json` 會把它序列化成物件；要先 `.Trim()` 轉成純字串，或直接手寫 JSON
-- 公網 IP 是 x.x.x.x；閘道紀錄裡出現這個 IP 的 401，通常是使用者自己用外網網址開網頁、沒帶 Key
-- `API_KEY.txt` 和 `appsettings.Production.json` 只有系統管理員和 SYSTEM 能讀取；從本機連線（localhost）不需要 API Key
-- 使用者以繁體中文溝通
+注意事項：
+
+- `install.ps1` 需要系統管理員權限，執行時會跳出 UAC 視窗，必須由使用者按「是」；提升權限後在另一個視窗執行，Claude 看不到畫面，只能從 `C:\AiLocal\install.log` 追蹤進度。
+- 用一般權限執行 `Get-ScheduledTask AiLocal-Ollama` 會顯示找不到，因為那是 SYSTEM 層級的排程工作，不代表沒建立。
+- Ollama 下載模型時會先預留完整大小的 `-partial` 檔案，從檔案大小看不出進度；要看下載進度請改量網路流量。
+- `install.log` 裡 Ollama 剛啟動時出現的「作業已逾時」是重試過程，不是錯誤。
+- 用 PowerShell 5.1 手動改設定檔 JSON 時，`Get-Content` 讀到的字串帶有 PSPath 等屬性，`ConvertTo-Json` 會把它序列化成物件；要先 `.Trim()` 轉成純字串，或直接手寫 JSON。
+- 閘道紀錄裡出現伺服器自己公網 IP 的 401，通常是使用者用外網網址開網頁、沒帶 Key。
+- 出問題時看 `C:\AiLocal\install.log`、`C:\AiLocal\ollama.log`、`C:\AiLocal\gateway\logs`。
+
+## 目前進度（2026-12-24）
+
+已完成：
+
+- 模型更新：qwen3.5:9b（主力，看得懂圖片）、qwen3.6:35b-a3b、gemma4:12b-it-qat、gpt-oss:20b、qwen3-embedding:0.6b；自動補完維持 qwen2.5-coder:1.5b-base（較新的模型在 Ollama 上不支援 FIM）。
+- 旅遊剪輯與統計分析兩個頁面；對話頁支援圖片與截圖、思考模式切換、統計分析師角色、每則回答的「複製」。
+- 安裝程式：FFmpeg 下載與 SHA256 驗證、Ollama 版本檢查、設定檔合併（保留所有 Key）；以實際安裝的記憶體容量（`Win32_PhysicalMemory`）判斷要裝哪些模型；解除安裝預設保留旅遊專案（加 `-RemoveTravel` 才刪）。
+- 2026-12-24 把伺服器上開發的功能（聯網搜尋、服務開關、VS Code 連線教學、沒帶 Key 不計入鎖定、回應補 `charset=utf-8`）與 GitHub 上的新版（新模型、旅遊剪輯、統計分析、`common.js` 模組化）合併：對話頁改用原生 `/api/chat` 後，聯網搜尋改寫成原生工具呼叫格式；教學頁改依模型目錄產生設定。
+
+**接下來的功能與順序在 [docs/ROADMAP.md](docs/ROADMAP.md)**：階段 0 外部連線安全 → 1 開發工具（.NET 10、VS Code 內建 Agent 取代 Continue、Agent 專用模型版本）→ 2 共用基礎（背景佇列、來源連接、續傳上傳、同步工具）→ 3 影片素材庫 → 4 專案分析 → 5 MCP 與 API 整合。
+
+待辦（伺服器實機確認）：
+
+1. 旅遊剪輯用真實影片跑一次 ①～④：確認 NVENC 硬體編碼（側欄顯示的編碼方式）、FFmpeg 9.1 正式版、iPhone HEIC 照片能不能讀。
+2. 用真實模型檢查品質：qwen3.5:9b 看畫面的描述與評分、剪輯腳本 JSON 是否穩定、統計報告內容、新模型的聯網搜尋（會不會主動呼叫工具）；必要時調整提示詞或 `models.json`。
+3. 其他電腦重新執行教學頁的一行指令，讓 Continue 改用新模型（程式碼索引換成 qwen3-embedding:0.6b 後會重建索引）。
+4. 確認不再需要後移除舊模型：`ollama rm qwen2.5-coder:14b qwen3:14b deepseek-r1:14b nomic-embed-text`。

@@ -1,25 +1,30 @@
 ﻿<#
 .SYNOPSIS
-  AiLocal 一鍵安裝：Ollama（開機自動啟動）+ 模型 + .NET 閘道服務 + 防火牆 + VS Code 設定。
+  AiLocal 一鍵安裝：Ollama（開機自動啟動）+ 模型 + FFmpeg + .NET 閘道服務 + 防火牆 + VS Code 設定。
 
 .EXAMPLE
   雙擊 install.cmd 即可。進階用法：
   .\install.ps1 -Port 8686 -InstallDir D:\AiLocal
   .\install.ps1 -SkipModels           # 只更新程式，不下載模型
-  .\install.ps1 -UpdateOllama         # 更新 Ollama 到最新版
+  .\install.ps1 -UpdateOllama         # 更新 Ollama 到最新版（版本低於 models.json 的需求時會自動更新）
+  .\install.ps1 -UpdateFfmpeg         # 更新 FFmpeg（旅遊剪輯用）
+  .\install.ps1 -TravelDir E:\Travel  # 旅遊剪輯的素材與成品放到空間較大的磁碟
   .\install.ps1 -WithTailscale        # 一併安裝 Tailscale（建議用於外網連線）
-  .\install.ps1 -Models qwen2.5-coder:14b,qwen2.5-coder:1.5b-base   # 只裝指定模型
+  .\install.ps1 -Models qwen3.5:9b,qwen2.5-coder:1.5b-base   # 只裝指定模型
 #>
 [CmdletBinding()]
 param(
     [string]$InstallDir = 'C:\AiLocal',
     [string]$ModelsDir = '',
+    [string]$TravelDir = '',
     [int]$Port = 8686,
     [string[]]$Models = @(),
     [switch]$SkipModels,
     [switch]$WithTailscale,
     [switch]$SkipVSCode,
-    [switch]$UpdateOllama
+    [switch]$UpdateOllama,
+    [switch]$UpdateFfmpeg,
+    [switch]$SkipFfmpeg
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,6 +35,43 @@ $RepoRoot = $PSScriptRoot
 function Step($text) { Write-Host "`n==> $text" -ForegroundColor Cyan }
 function Ok($text) { Write-Host "    [OK] $text" -ForegroundColor Green }
 function Warn($text) { Write-Host "    [!] $text" -ForegroundColor Yellow }
+
+# 讀取 ollama.exe 的版本。伺服器沒在執行時會印出「client version is x.y.z」，
+# 有在執行時印「ollama version is x.y.z」（那是伺服器的版本），所以優先採用 client version。
+function Get-OllamaVersion([string]$exe) {
+    if (-not (Test-Path $exe)) { return $null }
+    $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1 會把 stderr 當成錯誤
+    $out = (& $exe --version 2>&1 | Out-String)
+    $m = [regex]::Match($out, 'client version is (\d+\.\d+\.\d+)')
+    if (-not $m.Success) { $m = [regex]::Match($out, 'version is (\d+\.\d+\.\d+)') }
+    if ($m.Success) { return [version]$m.Groups[1].Value }
+    return $null
+}
+
+# 物件沒有該屬性時新增，有則覆寫（ConvertFrom-Json 的 PSCustomObject 用）
+function Set-JsonProp($obj, [string]$name, $value) {
+    if ($obj.PSObject.Properties[$name]) { $obj.$name = $value }
+    else { $obj | Add-Member -NotePropertyName $name -NotePropertyValue $value }
+}
+
+# FFmpeg 下載位址：優先用最新的正式版分支（例如 n9.1），取不到清單時改用每日開發版
+function Get-FfmpegZipUrl {
+    $base = 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/'
+    try {
+        $rel = Invoke-RestMethod 'https://api.github.com/repos/FFmpeg-Builds/FFmpeg-Builds/releases/tags/latest' -TimeoutSec 20
+        $best = $null
+        $bestVer = [version]'0.0'
+        foreach ($a in $rel.assets) {
+            if ($a.name -match '^ffmpeg-n(\d+\.\d+)-latest-win64-gpl-[\d.]+\.zip$') {
+                $v = [version]$Matches[1]
+                if ($v -gt $bestVer) { $bestVer = $v; $best = $a.name }
+            }
+        }
+        if ($best) { return @{ Url = $base + $best; Name = $best; Checksums = $base + 'checksums.sha256' } }
+    } catch { }
+    $name = 'ffmpeg-master-latest-win64-gpl.zip'
+    return @{ Url = $base + $name; Name = $name; Checksums = $base + 'checksums.sha256' }
+}
 
 # ---------- 0. 系統管理員檢查 ----------
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
@@ -47,20 +89,33 @@ if (-not $isAdmin) {
 }
 
 if (-not $ModelsDir) { $ModelsDir = Join-Path $InstallDir 'models' }
+$customTravelDir = [bool]$TravelDir
+if (-not $TravelDir) { $TravelDir = Join-Path $InstallDir 'travel' }
 $OllamaDir = Join-Path $InstallDir 'ollama'
 $GatewayDir = Join-Path $InstallDir 'gateway'
-New-Item -ItemType Directory -Force -Path $InstallDir, $ModelsDir, $OllamaDir, $GatewayDir | Out-Null
+$FfmpegDir = Join-Path $InstallDir 'ffmpeg'
+New-Item -ItemType Directory -Force -Path $InstallDir, $ModelsDir, $OllamaDir, $GatewayDir, $TravelDir | Out-Null
+$catalogJson = Get-Content (Join-Path $RepoRoot 'models.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$minOllama = if ($catalogJson.minOllamaVersion) { [version]$catalogJson.minOllamaVersion } else { [version]'0.0' }
 Start-Transcript -Path (Join-Path $InstallDir 'install.log') -Append | Out-Null
 
 try {
 # ---------- 1. 環境檢查 ----------
 Step '檢查硬體環境'
-$ramGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+# 以實際安裝的記憶體容量判斷：TotalPhysicalMemory 會扣掉內顯與硬體保留的部分（32GB 常顯示 31.x），
+# 四捨五入後可能少 1GB，導致剛好達標的模型被跳過
+$installedRam = (Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue | Measure-Object -Property Capacity -Sum).Sum
+$ramGB = if ($installedRam) { [int][math]::Round($installedRam / 1GB) }
+         else { [int][math]::Ceiling((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB) }
 Ok "系統記憶體：$ramGB GB"
 $nvsmi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
 if ($nvsmi) {
     $gpu = (& nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader) -join '; '
     Ok "GPU：$gpu"
+    $driver = [regex]::Match($gpu, '(\d{3,})\.\d+\s*$')
+    if ($driver.Success -and [int]$driver.Groups[1].Value -lt 610) {
+        Warn '顯示卡驅動較舊：旅遊剪輯會改用 CPU 編碼（較慢）。更新到 610 版以上即可使用 NVENC 硬體編碼'
+    }
 } else {
     Warn '找不到 nvidia-smi，請先安裝最新 NVIDIA 顯示卡驅動程式（否則只能用 CPU，速度會非常慢）'
 }
@@ -87,17 +142,31 @@ if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
     Start-Sleep -Seconds 2
 }
 
-if ($UpdateOllama -or -not (Test-Path $ollamaExe)) {
+$needOllama = $UpdateOllama -or -not (Test-Path $ollamaExe)
+if (-not $needOllama) {
+    $current = Get-OllamaVersion $ollamaExe
+    if ($current -and $current -lt $minOllama) {
+        Warn "Ollama $current 太舊（目前的模型需要 $minOllama 以上），自動更新"
+        $needOllama = $true
+    } elseif (-not $current) {
+        Warn '無法判斷 Ollama 版本；若新模型無法載入，請加 -UpdateOllama 重新執行'
+    }
+}
+if ($needOllama) {
     $zip = Join-Path $env:TEMP 'ollama-windows-amd64.zip'
-    Write-Host '    下載 Ollama 最新版（約 1~2 GB，視網速需要幾分鐘）…'
+    Write-Host '    下載 Ollama 最新版（約 2 GB，視網速需要幾分鐘）…'
     & curl.exe -L --fail --retry 3 -o $zip 'https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip'
     if ($LASTEXITCODE -ne 0) { throw 'Ollama 下載失敗，請確認網路連線後重新執行' }
+    # 官方建議更新前先刪除舊版程式檔（模型在 $ModelsDir，不受影響）
+    Remove-Item (Join-Path $OllamaDir 'lib') -Recurse -Force -ErrorAction SilentlyContinue
+    Get-ChildItem (Join-Path $OllamaDir '*') -File -Include '*.exe', '*.dll' -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
     Expand-Archive -Path $zip -DestinationPath $OllamaDir -Force
     Remove-Item $zip -Force
     if (-not (Test-Path $ollamaExe)) { throw "解壓縮後找不到 $ollamaExe" }
     Ok "Ollama 已安裝於 $OllamaDir"
 } else {
-    Ok 'Ollama 已存在（要更新請加 -UpdateOllama）'
+    Ok "Ollama 已存在（版本 $(if ($current) { $current } else { '未知' })；要更新請加 -UpdateOllama）"
 }
 
 # 啟動腳本：明確設定環境變數，不受系統環境變數快取影響
@@ -138,19 +207,20 @@ for ($i = 0; $i -lt 60; $i++) {
     catch { Start-Sleep -Seconds 1 }
 }
 if (-not $ready) { throw "Ollama 啟動失敗，請查看 $InstallDir\ollama.log" }
-Ok 'Ollama 已啟動（僅本機 127.0.0.1:11434，對外一律經由閘道）'
+$running = try { (Invoke-RestMethod 'http://127.0.0.1:11434/api/version' -TimeoutSec 5).version } catch { '?' }
+Ok "Ollama $running 已啟動（僅本機 127.0.0.1:11434，對外一律經由閘道）"
 
 # ---------- 3. 下載模型 ----------
 if (-not $SkipModels) {
     Step '下載模型'
-    $catalog = (Get-Content (Join-Path $RepoRoot 'models.json') -Raw -Encoding UTF8 | ConvertFrom-Json).models
+    $catalog = $catalogJson.models
     if ($Models.Count -gt 0) {
         $wanted = $Models | ForEach-Object { $_ -split ',' } | Where-Object { $_ }
     } else {
         $wanted = @()
         foreach ($m in $catalog) {
             if (-not $m.enabled) { continue }
-            if ($ramGB -lt $m.minRamGB) { Warn "跳過 $($m.name)：需要系統記憶體 $($m.minRamGB) GB 以上"; continue }
+            if ($ramGB -lt $m.minRamGB) { Warn "跳過 $($m.name)：需要系統記憶體 $($m.minRamGB) GB 以上（仍要安裝可加參數 -Models $($m.name)）"; continue }
             $wanted += $m.name
         }
     }
@@ -167,6 +237,61 @@ if (-not $SkipModels) {
         }
         if ($done) { Ok "$name 完成" } else { Warn "$name 下載失敗，稍後可手動執行：ollama pull $name" }
     }
+
+    # 舊版目錄的模型：只提示，不自動刪除（也許還有程式在用）
+    $installed = @((Invoke-RestMethod 'http://127.0.0.1:11434/api/tags').models | ForEach-Object { $_.name })
+    foreach ($r in @($catalogJson.retired)) {
+        if (-not $r) { continue }
+        $tag = if ($r.name -like '*:*') { $r.name } else { "$($r.name):latest" }
+        if ($installed -contains $tag) {
+            Warn "舊模型 $($r.name) 已由 $($r.replacedBy) 取代；不再需要的話可執行：ollama rm $($r.name)"
+        }
+    }
+}
+
+# ---------- 3.5 FFmpeg（旅遊剪輯：影片分析、轉檔、輸出） ----------
+$ffmpegExe = Join-Path $FfmpegDir 'bin\ffmpeg.exe'
+if ($SkipFfmpeg) {
+    Warn '略過 FFmpeg：旅遊剪輯功能將無法使用'
+} elseif ($UpdateFfmpeg -or -not (Test-Path $ffmpegExe)) {
+    Step '安裝 FFmpeg（旅遊剪輯用）'
+    $ff = Get-FfmpegZipUrl
+    $zip = Join-Path $env:TEMP 'ailocal-ffmpeg.zip'
+    $tmp = Join-Path $env:TEMP ('ailocal-ffmpeg-' + [guid]::NewGuid().ToString('N'))
+    try {
+        Write-Host "    下載 $($ff.Name)（約 200 MB）…"
+        & curl.exe -L --fail --retry 3 -o $zip $ff.Url
+        if ($LASTEXITCODE -ne 0) { throw 'FFmpeg 下載失敗' }
+        $sums = try { (Invoke-WebRequest $ff.Checksums -UseBasicParsing -TimeoutSec 30).Content } catch { $null }
+        if ($sums -is [byte[]]) { $sums = [Text.Encoding]::UTF8.GetString($sums) }
+        $line = if ($sums) { ($sums -split "`n") | Where-Object { $_ -match [regex]::Escape($ff.Name) } | Select-Object -First 1 }
+        if ($line) {
+            $expected = ($line -split '\s+')[0].ToLowerInvariant()
+            $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($expected -ne $actual) { throw 'FFmpeg 檔案的 SHA256 與官方清單不符，已停止安裝' }
+            Ok 'SHA256 驗證通過'
+        } else {
+            Warn '取不到官方 SHA256 清單，略過驗證'
+        }
+        Expand-Archive -Path $zip -DestinationPath $tmp -Force
+        $bin = Get-ChildItem $tmp -Recurse -Filter 'ffmpeg.exe' | Where-Object { $_.Directory.Name -eq 'bin' } | Select-Object -First 1
+        if (-not $bin) { throw '壓縮檔中找不到 bin\ffmpeg.exe' }
+        $svcNow = Get-Service -Name 'LocalAiGateway' -ErrorAction SilentlyContinue
+        if ($svcNow -and $svcNow.Status -ne 'Stopped') { Stop-Service 'LocalAiGateway' -Force; Start-Sleep -Seconds 2 }
+        Remove-Item $FfmpegDir -Recurse -Force -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Force -Path (Join-Path $FfmpegDir 'bin') | Out-Null
+        Copy-Item (Join-Path $bin.DirectoryName '*') (Join-Path $FfmpegDir 'bin') -Recurse -Force
+        Get-ChildItem $bin.Directory.Parent.FullName -File -Filter 'LICENSE*' | Copy-Item -Destination $FfmpegDir -Force
+        $ver = (& $ffmpegExe -hide_banner -version | Select-Object -First 1)
+        Ok "FFmpeg 已安裝於 $FfmpegDir（$ver）"
+    } catch {
+        Warn "$($_.Exception.Message)；旅遊剪輯暫時無法使用，之後可加 -UpdateFfmpeg 重新執行"
+    } finally {
+        Remove-Item $zip -Force -ErrorAction SilentlyContinue
+        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+} else {
+    Ok 'FFmpeg 已存在（要更新請加 -UpdateFfmpeg）'
 }
 
 # ---------- 4. 建置並安裝 .NET 閘道 ----------
@@ -201,25 +326,34 @@ if (Test-Path $prebuilt) {
     Ok "閘道已安裝於 $GatewayDir"
 }
 
-# API Key：保留既有設定，第一次安裝才產生
+# 設定檔：保留既有內容（多組 API Key、AllowedOrigins 等），只補上缺少的項目；第一次安裝才產生 API Key
 $prodConfig = Join-Path $GatewayDir 'appsettings.Production.json'
-# 保留使用者手動加的其他 Key 與設定（README 說明可直接編輯此檔）
-$config = $null
+$cfg = $null
 if (Test-Path $prodConfig) {
-    try { $config = Get-Content $prodConfig -Raw | ConvertFrom-Json } catch { }
+    try { $cfg = Get-Content $prodConfig -Raw -Encoding UTF8 | ConvertFrom-Json }
+    catch {
+        Copy-Item $prodConfig "$prodConfig.bak" -Force
+        Warn "無法解析 $prodConfig，已備份為 .bak 並重新建立"
+    }
 }
-if (-not $config) { $config = [pscustomobject]@{} }
-if (-not $config.Gateway) { $config | Add-Member -NotePropertyName Gateway -NotePropertyValue ([pscustomobject]@{}) -Force }
-$apiKeys = @($config.Gateway.ApiKeys | Where-Object { $_ })
-if ($apiKeys.Count -eq 0) {
+if (-not $cfg) { $cfg = [pscustomobject]@{} }
+if (-not $cfg.PSObject.Properties['Gateway'] -or -not $cfg.Gateway) { Set-JsonProp $cfg 'Gateway' ([pscustomobject]@{}) }
+$keys = @()
+if ($cfg.Gateway.PSObject.Properties['ApiKeys']) { $keys = @($cfg.Gateway.ApiKeys | Where-Object { $_ }) }
+$apiKey = $keys | Select-Object -First 1
+if (-not $apiKey) {
     $bytes = New-Object byte[] 32
     [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-    $apiKeys = @('sk-local-' + ([Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')))
+    $apiKey = 'sk-local-' + ([Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_'))
+    $keys = @($apiKey)
 }
-$apiKey = $apiKeys[0]
-$config | Add-Member -NotePropertyName Urls -NotePropertyValue "http://0.0.0.0:$Port" -Force
-$config.Gateway | Add-Member -NotePropertyName ApiKeys -NotePropertyValue $apiKeys -Force
-$config | ConvertTo-Json -Depth 5 | Set-Content -Path $prodConfig -Encoding UTF8
+Set-JsonProp $cfg 'Urls' "http://0.0.0.0:$Port"
+Set-JsonProp $cfg.Gateway 'ApiKeys' ([object[]]$keys)
+if (-not $cfg.PSObject.Properties['Travel'] -or -not $cfg.Travel) { Set-JsonProp $cfg 'Travel' ([pscustomobject]@{}) }
+if ($customTravelDir -or -not $cfg.Travel.PSObject.Properties['WorkDirectory'] -or -not $cfg.Travel.WorkDirectory) {
+    Set-JsonProp $cfg.Travel 'WorkDirectory' $TravelDir
+}
+$cfg | ConvertTo-Json -Depth 10 | Set-Content -Path $prodConfig -Encoding UTF8
 $apiKey | Set-Content -Path (Join-Path $InstallDir 'API_KEY.txt') -Encoding ASCII
 
 # 金鑰檔案只允許系統管理員與 SYSTEM 讀取
@@ -272,6 +406,8 @@ $publicIp = try { Invoke-RestMethod 'https://api.ipify.org' -TimeoutSec 5 } catc
 Write-Host "`n================ 安裝完成 ================" -ForegroundColor Green
 Write-Host "本機網頁介面： http://localhost:$Port"
 foreach ($ip in $lanIps) { Write-Host "區網網頁介面： http://$($ip):$Port" }
+Write-Host "旅遊剪輯：     http://localhost:$Port/travel.html（素材與成品在 $TravelDir）"
+Write-Host "統計分析：     http://localhost:$Port/stats.html"
 Write-Host "外網（需在路由器設定轉發 TCP $Port 到本機）： http://$($publicIp):$Port"
 Write-Host "API Key：      $apiKey" -ForegroundColor Yellow
 Write-Host "API Key 也存在 $InstallDir\API_KEY.txt"

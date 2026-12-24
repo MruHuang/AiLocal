@@ -4,6 +4,8 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using LocalAiGateway;
+using LocalAiGateway.Travel;
 using Microsoft.AspNetCore.Http.Features;
 
 // 以執行檔所在資料夾為根目錄，作為 Windows 服務執行時才找得到 appsettings 與 wwwroot
@@ -49,6 +51,15 @@ builder.Services.AddCors(c => c.AddDefaultPolicy(p =>
     p.AllowAnyHeader().AllowAnyMethod();
 }));
 
+// 旅遊剪輯（FFmpeg + 視覺模型）
+builder.Services.AddSingleton(builder.Configuration.GetSection("Travel").Get<TravelOptions>() ?? new TravelOptions());
+builder.Services.AddSingleton<OllamaApi>();
+builder.Services.AddSingleton<MediaTokens>();
+builder.Services.AddSingleton<TravelStore>();
+builder.Services.AddSingleton<FfmpegTools>();
+builder.Services.AddSingleton<TravelJobs>();
+builder.Services.AddSingleton<TravelService>();
+
 var app = builder.Build();
 var log = app.Services.GetRequiredService<RequestLog>();
 
@@ -57,16 +68,18 @@ app.Use(async (ctx, next) =>
 {
     var sw = Stopwatch.StartNew();
     await next();
-    if (ctx.Request.Path.StartsWithSegments("/v1") || ctx.Request.Path.StartsWithSegments("/api") ||
-        ctx.Request.Path.StartsWithSegments("/gateway/web"))
-        log.Write($"{ctx.Connection.RemoteIpAddress} {ctx.Request.Method} {ctx.Request.Path} {ctx.Response.StatusCode} {sw.ElapsedMilliseconds}ms");
+    var p = ctx.Request.Path;
+    // 旅遊剪輯只記錄會改變資料的操作（網頁每秒輪詢進度的 GET 不記）
+    if (p.StartsWithSegments("/v1") || p.StartsWithSegments("/api") || p.StartsWithSegments("/gateway/web") ||
+        (p.StartsWithSegments("/gateway/travel") && !HttpMethods.IsGet(ctx.Request.Method)))
+        log.Write($"{ctx.Connection.RemoteIpAddress} {ctx.Request.Method} {p} {ctx.Response.StatusCode} {sw.ElapsedMilliseconds}ms");
 });
 
 app.UseCors();
 app.UseDefaultFiles();
-// 網頁更新後瀏覽器要立刻拿到新版：每次以 ETag 確認，沒變就回 304
 app.UseStaticFiles(new StaticFileOptions
 {
+    // 頁面拆成多個 JS 模組：每次向伺服器確認版本（沒變只回 304），升級後不會新舊檔混用
     OnPrepareResponse = c => c.Context.Response.Headers.CacheControl = "no-cache"
 });
 
@@ -178,17 +191,20 @@ app.MapPost("/gateway/web/search", async (WebSearchRequest req, WebTools web, Ca
 {
     if (string.IsNullOrWhiteSpace(req.Query)) return Results.BadRequest(new { error = "缺少搜尋關鍵字" });
     try { return Results.Ok(new { results = await web.SearchAsync(req.Query, Math.Clamp(req.Max ?? 6, 1, 10), ct) }); }
-    catch (Exception ex) when (ex is not OperationCanceledException)
-    { return Results.Json(new { error = "搜尋失敗：" + ex.Message }, statusCode: 502); }
+    catch (Exception ex) when (!ct.IsCancellationRequested) // 使用者中斷才往外丟；HttpClient 逾時也是 OperationCanceledException
+    { return Results.Json(new { error = "搜尋失敗：" + WebTools.Describe(ex) }, statusCode: 502); }
 });
 app.MapPost("/gateway/web/fetch", async (WebFetchRequest req, WebTools web, CancellationToken ct) =>
 {
     if (!Uri.TryCreate(req.Url, UriKind.Absolute, out var uri) || (uri.Scheme != "http" && uri.Scheme != "https"))
         return Results.BadRequest(new { error = "網址格式錯誤（只支援 http / https）" });
     try { return Results.Ok(await web.FetchAsync(uri, Math.Clamp(req.MaxChars ?? 12000, 1000, 40000), ct)); }
-    catch (Exception ex) when (ex is not OperationCanceledException)
-    { return Results.Json(new { error = "讀取網頁失敗：" + ex.Message }, statusCode: 502); }
+    catch (Exception ex) when (!ct.IsCancellationRequested)
+    { return Results.Json(new { error = "讀取網頁失敗：" + WebTools.Describe(ex) }, statusCode: 502); }
 });
+
+app.MapCatalogEndpoints();
+app.MapTravelEndpoints();
 
 // 反向代理到 Ollama：/v1/*（OpenAI 相容）與 /api/*（Ollama 原生）
 app.Map("/v1/{**rest}", Proxy);
@@ -205,6 +221,7 @@ static async Task Proxy(HttpContext ctx, IHttpClientFactory factory)
     if (ctx.Request.ContentLength > 0 || ctx.Request.Headers.TransferEncoding.Count > 0)
     {
         req.Content = new StreamContent(ctx.Request.Body);
+        if (ctx.Request.ContentLength is long length) req.Content.Headers.ContentLength = length; // 長度已知就照轉，不改用 chunked
         if (ctx.Request.ContentType is { } ct) req.Content.Headers.TryAddWithoutValidation("Content-Type", ct);
     }
     foreach (var h in new[] { "Accept", "User-Agent" })
@@ -275,13 +292,32 @@ public partial class WebTools(IHttpClientFactory factory)
 
     static WebTools() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance); // Big5 等舊網頁編碼
 
+    public static string Describe(Exception ex) =>
+        ex is OperationCanceledException ? "對方網站沒有在 20 秒內回應" : ex.Message;
+
     public async Task<List<object>> SearchAsync(string query, int max, CancellationToken ct)
+    {
+        string html;
+        try { html = await SearchHtmlAsync(query, ct); }
+        catch (HttpRequestException) when (!ct.IsCancellationRequested)
+        {
+            await Task.Delay(800, ct); // 搜尋頁偶爾會斷線，重試一次
+            html = await SearchHtmlAsync(query, ct);
+        }
+        return ParseResults(html, max);
+    }
+
+    private async Task<string> SearchHtmlAsync(string query, CancellationToken ct)
     {
         var client = factory.CreateClient("web");
         using var form = new FormUrlEncodedContent(new Dictionary<string, string> { ["q"] = query, ["kl"] = "tw-tzh" });
         using var res = await client.PostAsync("https://html.duckduckgo.com/html/", form, ct);
         res.EnsureSuccessStatusCode();
-        var html = await res.Content.ReadAsStringAsync(ct);
+        return await res.Content.ReadAsStringAsync(ct);
+    }
+
+    private static List<object> ParseResults(string html, int max)
+    {
 
         var links = ResultLinkRegex().Matches(html);
         var snippets = SnippetRegex().Matches(html);

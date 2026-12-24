@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>LocalAiGateway</AssemblyName>
     <RootNamespace>LocalAiGateway</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
 
@@ -14,9 +14,11 @@
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="8.0.1" />
   </ItemGroup>
 
-  <!-- 教學頁讓其他電腦直接從閘道下載 VS Code 設定腳本 -->
   <ItemGroup>
+    <!-- 教學頁讓其他電腦直接從閘道下載 VS Code 設定腳本 -->
     <Content Include="..\..\scripts\setup-vscode.ps1" Link="setup-vscode.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- 模型目錄：網頁介面依 role 挑選預設模型（/gateway/catalog） -->
+    <None Include="..\..\models.json" Link="models.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
 
 </Project>

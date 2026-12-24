@@ -5,9 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AiLocal 本地 AI</title>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <nav class="app-nav" aria-label="功能">
+    <span class="brand">AiLocal</span>
+    <a href="index.html">對話</a>
+    <a href="travel.html">旅遊剪輯</a>
+    <a href="stats.html">統計分析</a>
+  </nav>
   <div class="layout">
     <aside class="sidebar" id="sidebar" aria-label="對話清單">
       <button type="button" class="btn primary block" id="btnNewChat">＋ 新對話</button>
@@ -34,10 +41,12 @@
           <option value="dotnet">.NET / C# 專家</option>
           <option value="web">網頁前端 (HTML/JS/CSS) 專家</option>
           <option value="sql">SQL / 資料庫專家</option>
+          <option value="stats">統計分析師</option>
           <option value="general">一般中文助理</option>
           <option value="custom">自訂…</option>
         </select>
-        <label class="toggle" title="讓模型自己上網搜尋、讀取網頁後再回答（由伺服器抓取，不需帳號）">
+        <label class="check" id="thinkWrap"><input type="checkbox" id="chkThink"> 思考</label>
+        <label class="check" title="讓模型自己上網搜尋、讀取網頁後再回答（由伺服器抓取，不需帳號）">
           <input type="checkbox" id="chkWeb"> 🌐 聯網搜尋
         </label>
         <span class="loaded" id="loadedInfo" title="目前載入到 GPU 的模型"></span>
@@ -48,7 +57,7 @@
       <form class="composer" id="composer">
         <div class="attachments" id="attachments"></div>
         <label for="txtInput" class="sr-only">輸入訊息</label>
-        <textarea id="txtInput" rows="3" placeholder="輸入問題，Enter 送出，Shift+Enter 換行。可貼上程式碼或附加檔案。"></textarea>
+        <textarea id="txtInput" rows="3" placeholder="輸入問題，Enter 送出，Shift+Enter 換行。可貼上程式碼、截圖或附加檔案。"></textarea>
         <div class="composer-actions">
           <label class="btn" for="fileInput">📎 附加檔案</label>
           <input type="file" id="fileInput" multiple hidden>
@@ -85,6 +94,6 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-  <script src="app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>

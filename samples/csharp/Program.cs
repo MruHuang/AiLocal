@@ -9,7 +9,7 @@ using OpenAI.Chat;
 
 var server = args.Length > 0 ? args[0].TrimEnd('/') : "http://localhost:8686";
 var apiKey = args.Length > 1 ? args[1] : "local"; // 伺服器本機可隨意填
-const string model = "qwen2.5-coder:14b";
+const string model = "qwen3.5:9b"; // models.json 的主力模型
 
 Console.OutputEncoding = Encoding.UTF8;
 

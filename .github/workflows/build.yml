@@ -17,6 +17,17 @@ jobs:
         run: dotnet build src/LocalAiGateway -c Release
       - name: Build C# sample
         run: dotnet build samples/csharp -c Release
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check web scripts and statistics engine
+        run: |
+          Get-ChildItem src/LocalAiGateway/wwwroot -Filter *.js | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE) { throw "Syntax error in $($_.Name)" }
+          }
+          node tests/stats-core.test.mjs
+          if ($LASTEXITCODE) { throw 'stats-core tests failed' }
       - name: Parse PowerShell scripts
         shell: powershell
         run: |
