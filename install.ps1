@@ -200,6 +200,9 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
     -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName $taskName
+# 重新安裝等於恢復運作：清掉「暫停 AI（遊戲模式）」留下的旗標，否則閘道會繼續回應 503
+$pausedFlag = Join-Path $GatewayDir 'paused.flag'
+if (Test-Path $pausedFlag) { Remove-Item $pausedFlag -Force; Warn '安裝前是暫停狀態（遊戲模式），已恢復運作' }
 
 $ready = $false
 for ($i = 0; $i -lt 60; $i++) {
@@ -412,7 +415,7 @@ Write-Host "外網（需在路由器設定轉發 TCP $Port 到本機）： http:
 Write-Host "API Key：      $apiKey" -ForegroundColor Yellow
 Write-Host "API Key 也存在 $InstallDir\API_KEY.txt"
 Write-Host "OpenAI 相容端點：http://<主機>:$Port/v1   Ollama 原生端點：http://<主機>:$Port/api"
-Write-Host "其他電腦的 VS Code：執行 scripts\setup-vscode.cmd 並輸入上面的位址與 API Key"
+Write-Host "其他電腦的 VS Code：開啟 http://<主機>:$Port/guide.html 照著做（或執行 scripts\setup-vscode.cmd）"
 Write-Host '==========================================' -ForegroundColor Green
 }
 finally {
