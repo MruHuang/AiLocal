@@ -385,10 +385,122 @@ export function formatSeconds(sec) {
   return m + ':' + (s < 10 ? '0' : '') + s;
 }
 
-/** 依目前頁面標示頂端導覽列。 */
+/** 設定頂端導覽列：標示目前頁面，並加上「安裝 App」按鈕。 */
 export function markNav() {
   var page = location.pathname.split('/').pop() || 'index.html';
   document.querySelectorAll('.app-nav a').forEach(function (a) {
     if (a.getAttribute('href') === page) a.setAttribute('aria-current', 'page');
   });
+  setupInstall();
+}
+
+// ---------- App 模式：安裝到主畫面或桌面，之後以獨立視窗開啟（設定在 manifest.webmanifest） ----------
+
+// Chromium 只在 HTTPS 或 localhost 才會給安裝提示；其他情況改成顯示各瀏覽器的操作步驟
+var installPrompt = null;
+window.addEventListener('beforeinstallprompt', function (e) {
+  e.preventDefault();
+  installPrompt = e;
+});
+
+function isStandalone() {
+  return window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+}
+
+function installGuide() {
+  var ua = navigator.userAgent;
+  var iOS = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (iOS) {
+    return {
+      steps: ['用 Safari 開啟這個頁面', '點「分享」按鈕（方框加上向上的箭頭）', '選「加入主畫面」'],
+      note: 'App 的設定和 Safari 分開存放，第一次開啟要到「對話」頁的「設定」再填一次 API Key。'
+    };
+  }
+  if (/Android/.test(ua)) {
+    return {
+      steps: ['點瀏覽器右上角的「⋮」', '選「加到主畫面」（有些版本顯示「安裝應用程式」）'],
+      note: window.isSecureContext ? '' :
+        '目前是用 http:// 連線，Android 可能只會建立捷徑（開啟後仍有網址列）；改用 HTTPS 連線（例如透過 Tailscale）才會以獨立視窗開啟。'
+    };
+  }
+  if (/Edg\//.test(ua)) {
+    return { steps: ['點右上角的「⋯」', '選「應用程式」→「將此網站安裝為應用程式」'], note: '' };
+  }
+  if (/Chrome\//.test(ua)) {
+    return { steps: ['點右上角的「⋮」', '選「投放、儲存及分享」→「將網頁安裝為應用程式」'], note: '' };
+  }
+  if (/Safari\//.test(ua)) {
+    return { steps: ['點選單列的「檔案」', '選「加入 Dock」'], note: '' };
+  }
+  return { steps: [], note: '這個瀏覽器不支援安裝成 App，請改用 Edge、Chrome 或 Safari 開啟這個頁面。' };
+}
+
+function showInstallGuide() {
+  var guide = installGuide();
+  var dlg = document.createElement('dialog');
+  dlg.className = 'install-app';
+  dlg.setAttribute('aria-labelledby', 'installAppTitle');
+  var h = document.createElement('h2');
+  h.id = 'installAppTitle';
+  h.textContent = '安裝成 App';
+  var intro = document.createElement('p');
+  intro.textContent = '安裝後會有自己的圖示和視窗，不顯示網址列，用起來像一般的 App。';
+  dlg.appendChild(h);
+  dlg.appendChild(intro);
+  if (guide.steps.length) {
+    var ol = document.createElement('ol');
+    guide.steps.forEach(function (s) {
+      var li = document.createElement('li');
+      li.textContent = s;
+      ol.appendChild(li);
+    });
+    dlg.appendChild(ol);
+  }
+  if (guide.note) {
+    var note = document.createElement('p');
+    note.className = 'note';
+    note.textContent = guide.note;
+    dlg.appendChild(note);
+  }
+  var actions = document.createElement('div');
+  actions.className = 'dlg-actions';
+  var close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'btn primary';
+  close.textContent = '知道了';
+  close.addEventListener('click', function () { dlg.close(); });
+  actions.appendChild(close);
+  dlg.appendChild(actions);
+  dlg.addEventListener('close', function () { dlg.remove(); });
+  document.body.appendChild(dlg);
+  dlg.showModal();
+}
+
+function setupInstall() {
+  var nav = document.querySelector('.app-nav');
+  if (!nav || nav.querySelector('.nav-install') || isStandalone()) return;
+  var btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'btn small nav-install';
+  btn.title = '安裝成 App：有自己的圖示和視窗，不顯示網址列';
+  btn.setAttribute('aria-label', '安裝 App');
+  var icon = document.createElement('span');
+  icon.setAttribute('aria-hidden', 'true');
+  icon.textContent = '📲';
+  var label = document.createElement('span');
+  label.className = 'label';
+  label.textContent = ' 安裝 App';
+  btn.appendChild(icon);
+  btn.appendChild(label);
+  btn.addEventListener('click', function () {
+    if (!installPrompt) { showInstallGuide(); return; }
+    var prompt = installPrompt;
+    installPrompt = null; // 每個提示只能用一次
+    prompt.prompt();
+    prompt.userChoice.then(function (choice) {
+      if (choice && choice.outcome === 'accepted') btn.hidden = true;
+    });
+  });
+  window.addEventListener('appinstalled', function () { btn.hidden = true; });
+  nav.appendChild(btn);
 }

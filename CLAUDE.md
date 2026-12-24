@@ -8,7 +8,7 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 
 - **Ollama** 免安裝版：`C:\AiLocal\ollama`，排程 `AiLocal-Ollama`，只聽 `127.0.0.1:11434`；參數在 `start-ollama.cmd`（上下文 16384、KV q8_0、最多同時載入 3 個模型）。
 - **閘道** `src/LocalAiGateway`（.NET 8，Windows 服務 `LocalAiGateway`，`:8686`）：API Key 驗證（本機可免 Key）、錯誤次數鎖定、CORS、轉送 `/v1/*` 與 `/api/*` 到 Ollama、提供網頁、聯網搜尋、服務開關。
-- **網頁** `wwwroot`：對話 `index.html`、旅遊剪輯 `travel.html`、統計分析 `stats.html`、VS Code 連線教學 `guide.html`。
+- **網頁** `wwwroot`：對話 `index.html`、旅遊剪輯 `travel.html`、統計分析 `stats.html`、VS Code 連線教學 `guide.html`；可以安裝成 App（`manifest.webmanifest`）。
 - **安裝** `install.ps1`（`install.cmd` 以系統管理員執行）、`uninstall.ps1`、`scripts/setup-vscode.ps1`（產生 Continue 擴充設定；閘道也在 `/setup-vscode.ps1` 提供下載）。
 - **模型目錄** `models.json`：`role`（main、autocomplete、embed、coder-max、general、reasoning、coder）決定網頁、旅遊剪輯、統計分析與 VS Code 的預設模型；`minRamGB` 讓安裝程式略過記憶體不夠的模型；`retired` 是被取代的舊模型（只提示 `ollama rm`，不自動刪）；Ollama 低於 `minOllamaVersion` 時安裝程式會自動更新。
 
@@ -22,7 +22,7 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 | `Travel/TravelStore.cs`、`TravelJobs.cs` | 專案存成 JSON；分析、腳本、輸出在背景工作執行（可取消） |
 | `Travel/TravelService.*.cs` | Media（上傳、ffprobe、縮圖、EXIF）、Analyze（看圖模型評分）、Plan（AI 或依分數排腳本）、Render（FFmpeg 輸出） |
 | `Travel/FfmpegTools.cs`、`ExifReader.cs` | 執行 FFmpeg、偵測 NVENC、讀取照片拍攝時間與方向 |
-| `wwwroot/common.js` | 頁面共用模組：設定、API、`streamChat`（原生 `/api/chat`，可控制 `think`、可帶 `tools`）、模型挑選 |
+| `wwwroot/common.js` | 頁面共用模組：設定、API、`streamChat`（原生 `/api/chat`，可控制 `think`、可帶 `tools`）、模型挑選、導覽列與「安裝 App」按鈕 |
 | `wwwroot/app.js` | 對話頁：圖片附件、思考切換、聯網搜尋的工具呼叫迴圈、服務開關 |
 | `wwwroot/stats-core.js` | 統計引擎（純函式、無 DOM）：表格解析、統計、自動摘要、給 AI 的提示 |
 | `tests/stats-core.test.mjs` | 統計引擎單元測試（不需套件） |
@@ -46,7 +46,15 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 - `POST /gateway/web/search`（抓 DuckDuckGo HTML 結果頁，不是正式 API，日後可能失效）、`POST /gateway/web/fetch`（下載網頁轉純文字，優先取 `<main>/<article>`）。
 - `web` HttpClient 的 ConnectCallback 會擋內部網路位址（SSRF 防護）。
 - `app.js` 用原生 `/api/chat` 的 `tools` 跑工具呼叫迴圈（最多 4 輪），工具結果以 `{role:'tool', tool_name, content}` 回給模型。
-- 三種後備：模型把工具呼叫寫成內文 JSON 時另外解析（`TEXT_TOOL_CALL`）；模型沒有 `tools` 能力、或 Ollama 回 400「does not support tools」時改走「先搜尋、讀前兩個網頁再回答」；模型沒查就回「無法上網」（`WEB_REFUSAL`）也改走這個流程。
+- 四種後備：模型把工具呼叫寫成內文 JSON 時另外解析（`TEXT_TOOL_CALL`）；模型沒有 `tools` 能力、或 Ollama 回 400「does not support tools」時改走「先搜尋、讀前兩個網頁再回答」；模型沒查就回「無法上網」（`WEB_REFUSAL`）也改走這個流程；問題本身是會變動的事（最新版本、今天天氣、近期新聞，`WEB_FRESH`）而模型沒查就回答，同樣改走這個流程。
+- qwen3.5:9b 單獨測試會呼叫工具，但套上「.NET 專家」角色後，問 .NET／Node.js 最新版本甚至今天天氣都會直接編答案（2026-12-24 實測 7 題對 4 題；改提示詞後 5 題，所以才加 `WEB_FRESH`）。要調整時先直接對 Ollama `/api/chat` 送同一組 system prompt 與 `tools`，看有沒有回 `tool_calls`。
+
+**APP 模式（可安裝的網頁 App）**
+
+- `wwwroot/manifest.webmanifest` 加上 `icons/`（192、512、maskable 512、apple-touch-icon 180；用 headless Edge 把 favicon 的 SVG 截圖成 PNG，改圖示要四張一起重做），四個頁面的 `<head>` 都有 manifest、apple-touch-icon 與 theme-color。
+- `common.js` 的 `setupInstall()` 在導覽列右邊加「📲 安裝 App」：有 `beforeinstallprompt`（只有 HTTPS 或 localhost 才會觸發）就直接跳安裝視窗，否則用 `installGuide()` 顯示該瀏覽器的手動步驟；已經以 App 開啟（`display-mode: standalone`）時不顯示按鈕。
+- 沒有 service worker：功能都需要連到伺服器，而且區網是 HTTP，註冊不了。所以區網網址不會出現瀏覽器自己的安裝提示，只能手動「加入主畫面」。
+- 手機寬度（720px 以下）對話頁的側欄是抽屜（`app.js` 的 `setSidebar`）：預設收合，選對話、點內容區或按 Esc 會收起來；輸入框字級固定 16px，避免 iOS 自動放大。
 
 **服務開關（遊戲模式）**
 
@@ -110,9 +118,13 @@ Invoke-RestMethod http://localhost:8686/gateway/models | select name, sizeGB
 
 **接下來的功能與順序在 [docs/ROADMAP.md](docs/ROADMAP.md)**：階段 0 外部連線安全 → 1 開發工具（.NET 10、VS Code 內建 Agent 取代 Continue、Agent 專用模型版本）→ 2 共用基礎（背景佇列、來源連接、續傳上傳、同步工具）→ 3 影片素材庫 → 4 專案分析 → 5 MCP 與 API 整合。
 
+- 2026-12-24 APP 模式（可安裝的網頁 App、手機版面）；聯網搜尋加上 `WEB_FRESH` 後備。用測試閘道（8687）加真的 Ollama 實測過：四個頁面、qwen3.5:9b 對話（約 73 tok/s）、聯網搜尋、manifest 可安裝。
+
 待辦（伺服器實機確認）：
 
-1. 旅遊剪輯用真實影片跑一次 ①～④：確認 NVENC 硬體編碼（側欄顯示的編碼方式）、FFmpeg 9.1 正式版、iPhone HEIC 照片能不能讀。
-2. 用真實模型檢查品質：qwen3.5:9b 看畫面的描述與評分、剪輯腳本 JSON 是否穩定、統計報告內容、新模型的聯網搜尋（會不會主動呼叫工具）；必要時調整提示詞或 `models.json`。
-3. 其他電腦重新執行教學頁的一行指令，讓 Continue 改用新模型（程式碼索引換成 qwen3-embedding:0.6b 後會重建索引）。
-4. 確認不再需要後移除舊模型：`ollama rm qwen2.5-coder:14b qwen3:14b deepseek-r1:14b nomic-embed-text`。
+1. **正式服務還沒更新**：2026-12-24 寫這段時 `C:\AiLocal` 的閘道仍是 10 月的舊版（`/gateway/catalog` 回 404 就是舊版）。由使用者執行 `install.cmd`（UAC 要本人按；Claude 代為啟動三次都被取消），完成後確認 `/health`、`/gateway/models`、四個頁面與服務開關。新模型已先用 `ollama pull` 下載，安裝程式會略過已有的。
+2. 旅遊剪輯用真實影片跑一次 ①～④：確認 NVENC 硬體編碼（側欄顯示的編碼方式）、FFmpeg 9.1 正式版、iPhone HEIC 照片能不能讀。
+3. 用真實模型檢查品質：qwen3.5:9b 看畫面的描述與評分、剪輯腳本 JSON 是否穩定、統計報告內容；聯網搜尋查到資料後的回答仍會出錯（例如把 .NET 10 的發布年份寫錯），可以試試開「思考」或改用 gpt-oss:20b。
+4. 用手機實際安裝 App（iPhone Safari、Android Chrome 各一次），確認圖示、抽屜側欄與鍵盤彈出時的版面。
+5. 其他電腦重新執行教學頁的一行指令，讓 Continue 改用新模型（程式碼索引換成 qwen3-embedding:0.6b 後會重建索引）。
+6. 確認不再需要後移除舊模型：`ollama rm qwen2.5-coder:14b qwen3:14b deepseek-r1:14b nomic-embed-text`。

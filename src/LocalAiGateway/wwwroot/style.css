@@ -57,6 +57,12 @@ body {
 .app-nav a:hover { background: var(--user-bg); }
 .app-nav a[aria-current="page"] { background: var(--user-bg); color: var(--accent); font-weight: 600; }
 .app-nav a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.app-nav a, .app-nav .brand { white-space: nowrap; }
+.app-nav .nav-install { margin-left: auto; flex: none; white-space: nowrap; }
+dialog.install-app h2 { font-size: 17px; margin: 0 0 8px; }
+dialog.install-app p { margin: 0 0 8px; }
+dialog.install-app ol { margin: 0 0 8px; padding-left: 22px; line-height: 1.8; }
+dialog.install-app .note { font-size: 13px; color: var(--muted); }
 
 .sidebar {
   width: 260px; flex-shrink: 0; display: flex; flex-direction: column; gap: 8px;
@@ -293,8 +299,19 @@ progress { width: 100%; height: 10px; }
 .followup { margin-top: 12px; }
 .followup label { font-size: 13px; color: var(--muted); }
 
+/* 手機瀏覽器的網址列會伸縮：用動態高度，輸入框才不會被擋在畫面外 */
+@supports (height: 100dvh) { html, body { height: 100dvh; } }
+
 @media (max-width: 720px) {
-  .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 10; }
+  /* 對話清單是蓋在畫面上的抽屜；陰影兼當半透明底，點旁邊會收起來（app.js） */
+  .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 10; max-width: 82vw; box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.4); }
+  body.travel .sidebar { box-shadow: none; max-width: none; }
+  .app-nav { padding: 6px 8px; gap: 2px; }
+  .app-nav .brand { margin-right: 4px; }
+  .app-nav a { padding: 6px 8px; }
+  .app-nav .nav-install .label { display: none; }
+  /* 小於 16px 的輸入框，iOS 在點選時會自動放大整個畫面 */
+  select, input, textarea { font-size: 16px; }
   select { max-width: 45vw; }
   .page { padding: 8px; }
   .card { padding: 12px; }

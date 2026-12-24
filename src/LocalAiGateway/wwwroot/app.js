@@ -52,11 +52,22 @@ var WEB_REFUSAL = /(無法|无法|不能|沒辦法|没办法)[^。\n]{0,12}(上�
 function webPrompt() {
   var d = new Date();
   var today = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-  return '今天是 ' + today + '。你可以使用 web_search 搜尋網路、web_fetch 讀取網頁。' +
-    '問題涉及最新資訊、近期事件、軟體版本、價格、天氣，或你不確定的事實時，請先搜尋再回答；' +
-    '摘要不夠時再讀取最相關的 1～2 個網頁。不需要上網的問題就直接回答。' +
-    '回答請以查到的資料為準，並在最後列出參考來源網址。';
+  return '今天是 ' + today + '。使用者已開啟「聯網搜尋」，你可以呼叫 web_search 搜尋網路、web_fetch 讀取網頁。' +
+    '你的知識停在訓練當時，之後的事你並不知道，所以問題只要涉及「最新、目前、現在、今年」的狀況、近期事件、' +
+    '軟體或產品的版本與發布日期、價格、匯率、天氣、賽事，或任何你不完全確定的事實，一律先呼叫 web_search 再回答，不要憑記憶作答；' +
+    '摘要不夠時再用 web_fetch 讀取最相關的 1～2 個網頁。' +
+    '只有寫程式、翻譯、數學、改寫文字這類不需要查資料的問題才直接回答。' +
+    '回答以查到的資料為準，並在最後列出實際查到的來源網址；沒有查就不要列出來源。';
 }
+
+// 問的是會隨時間改變的事（最新版本、今天天氣、近期新聞…）。模型沒查就憑記憶回答時，改由伺服器先搜尋再回答：
+// qwen3.5:9b 在「.NET 專家」角色下問 .NET 最新版本、甚至問今天天氣，都會直接編出答案
+var WEB_FRESH = new RegExp([
+  '最新', '最近', '近期', '今天', '今日', '今晚', '明天', '昨天', '今年', '本週', '這週', '本周', '这周', '本月', '這個月',
+  '(現在|目前|当前|當前)[^。\\n]{0,10}(版本|多少|幾|几|誰|谁|哪)',
+  '天氣', '天气', '氣溫', '气温', '匯率', '汇率', '股價', '股价', '油價', '票價', '售價', '新聞', '新闻', '賽事', '比分',
+  '\\b(latest|newest|today|tonight|yesterday|tomorrow|news|weather|this (week|month|year)|current(ly)? (version|price|status))\\b'
+].join('|'), 'i');
 
 /** 能不能用工具呼叫：deepseek-r1 雖回報支援但幾乎不會呼叫，直接改由伺服器先搜尋。 */
 function modelSupportsTools(model, name) {
@@ -586,7 +597,8 @@ function sendMessage(state, els, refresh) {
     payloadMessages[0].content += '\n\n' + webPrompt();
     if (!modelSupportsTools(model, state.settings.model)) return webFallback();
     return webRound(0).then(function () {
-      if (!reply.steps.length && WEB_REFUSAL.test(reply.content)) {
+      // 沒查就說不能上網，或問的是會變動的事卻憑記憶回答：改由伺服器先搜尋
+      if (!reply.steps.length && (WEB_REFUSAL.test(reply.content) || WEB_FRESH.test(text))) {
         reply.reasoning = '';
         return webFallback();
       }
@@ -661,17 +673,37 @@ function openSettings(state, els) {
 }
 
 function bindEvents(state, els) {
+  // 手機寬度：對話清單是蓋在畫面上的抽屜，預設收起；選了對話或點旁邊就收起來
+  var narrow = window.matchMedia('(max-width: 720px)');
+  function setSidebar(open) {
+    els.sidebar.classList.toggle('collapsed', !open);
+    els.btnToggleSidebar.setAttribute('aria-expanded', String(open));
+  }
+  function closeDrawer() { if (narrow.matches) setSidebar(false); }
+  setSidebar(!narrow.matches);
+  narrow.addEventListener('change', function () { setSidebar(!narrow.matches); });
+
   function refresh() {
-    renderChatList(state, els, refresh);
+    renderChatList(state, els, function () { refresh(); closeDrawer(); });
     renderMessages(state, els);
   }
 
   els.btnNewChat.addEventListener('click', function () {
     state.currentId = null;
     refresh();
+    closeDrawer();
     els.txtInput.focus();
   });
-  els.btnToggleSidebar.addEventListener('click', function () { els.sidebar.classList.toggle('collapsed'); });
+  els.btnToggleSidebar.addEventListener('click', function (e) {
+    e.stopPropagation();
+    setSidebar(els.sidebar.classList.contains('collapsed'));
+  });
+  document.querySelector('.main').addEventListener('click', function () {
+    if (!els.sidebar.classList.contains('collapsed')) closeDrawer();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !document.querySelector('dialog[open]') && !els.sidebar.classList.contains('collapsed')) closeDrawer();
+  });
   els.btnSettings.addEventListener('click', function () { openSettings(state, els); });
   els.btnCancelSettings.addEventListener('click', function () { els.dlgSettings.close(); });
   els.settingsForm.addEventListener('submit', function () {
