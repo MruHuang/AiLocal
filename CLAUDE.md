@@ -103,6 +103,8 @@ Invoke-RestMethod http://localhost:8686/gateway/models | select name, sizeGB
 - 用一般權限執行 `Get-ScheduledTask AiLocal-Ollama` 會顯示找不到，因為那是 SYSTEM 層級的排程工作，不代表沒建立。
 - Ollama 下載模型時會先預留完整大小的 `-partial` 檔案，從檔案大小看不出進度；要看下載進度請改量網路流量。
 - `install.log` 裡 Ollama 剛啟動時出現的「作業已逾時」是重試過程，不是錯誤。
+- FFmpeg 下載（`install.ps1` 的 `Get-FfmpegZipUrl`）：來源是 GitHub 的 `FFmpeg-Builds/FFmpeg-Builds`。`latest` 這個 release 標籤有時不存在（2026-12-24 晚上 API 與下載都回 404），所以找不到時改抓最近一次 `autobuild-*` release 裡的正式版分支（檔名帶 commit，例如 `ffmpeg-n9.1-58-g…-win64-gpl-9.1.zip`），SHA256 清單也用同一個 release 的。
+- PowerShell 5.1 的 `$x = try { (Invoke-WebRequest …).Content } catch { … }` 會把 `byte[]` 拆成 `object[]`（`if` 也一樣），要在區塊裡直接指定變數；FFmpeg 的 SHA256 清單是 `application/octet-stream`，舊寫法會因此比對不到檔名而略過驗證（2026-12-24 實測後修正）。
 - 用 PowerShell 5.1 手動改設定檔 JSON 時，`Get-Content` 讀到的字串帶有 PSPath 等屬性，`ConvertTo-Json` 會把它序列化成物件；要先 `.Trim()` 轉成純字串，或直接手寫 JSON。
 - 閘道紀錄裡出現伺服器自己公網 IP 的 401，通常是使用者用外網網址開網頁、沒帶 Key。
 - 出問題時看 `C:\AiLocal\install.log`、`C:\AiLocal\ollama.log`、`C:\AiLocal\gateway\logs`。
@@ -122,7 +124,7 @@ Invoke-RestMethod http://localhost:8686/gateway/models | select name, sizeGB
 
 待辦（伺服器實機確認）：
 
-1. **正式服務還沒更新**：2026-12-24 寫這段時 `C:\AiLocal` 的閘道仍是 10 月的舊版（`/gateway/catalog` 回 404 就是舊版）。由使用者執行 `install.cmd`（UAC 要本人按；Claude 代為啟動三次都被取消），完成後確認 `/health`、`/gateway/models`、四個頁面與服務開關。新模型已先用 `ollama pull` 下載，安裝程式會略過已有的。
+1. **FFmpeg 還沒裝上**：2026-12-24 22:28 使用者執行 `install.cmd` 後，正式服務已是新版（`/gateway/catalog`、四個頁面、manifest、新模型都確認過），但 FFmpeg 下載 404，`/gateway/travel/status` 回 `available:false`。原因與修正見下面「FFmpeg 下載」；修正後要再執行一次 `install.cmd`（UAC 要本人按，Claude 代為啟動會被取消），然後確認旅遊剪輯側欄顯示的 FFmpeg 版本與編碼方式。
 2. 旅遊剪輯用真實影片跑一次 ①～④：確認 NVENC 硬體編碼（側欄顯示的編碼方式）、FFmpeg 9.1 正式版、iPhone HEIC 照片能不能讀。
 3. 用真實模型檢查品質：qwen3.5:9b 看畫面的描述與評分、剪輯腳本 JSON 是否穩定、統計報告內容；聯網搜尋查到資料後的回答仍會出錯（例如把 .NET 10 的發布年份寫錯），可以試試開「思考」或改用 gpt-oss:20b。
 4. 用手機實際安裝 App（iPhone Safari、Android Chrome 各一次），確認圖示、抽屜側欄與鍵盤彈出時的版面。

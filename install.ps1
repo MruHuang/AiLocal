@@ -57,18 +57,27 @@ function Set-JsonProp($obj, [string]$name, $value) {
 # FFmpeg 下載位址：優先用最新的正式版分支（例如 n9.1），取不到清單時改用每日開發版
 function Get-FfmpegZipUrl {
     $base = 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/'
-    try {
-        $rel = Invoke-RestMethod 'https://api.github.com/repos/FFmpeg-Builds/FFmpeg-Builds/releases/tags/latest' -TimeoutSec 20
-        $best = $null
-        $bestVer = [version]'0.0'
-        foreach ($a in $rel.assets) {
-            if ($a.name -match '^ffmpeg-n(\d+\.\d+)-latest-win64-gpl-[\d.]+\.zip$') {
-                $v = [version]$Matches[1]
-                if ($v -gt $bestVer) { $bestVer = $v; $best = $a.name }
+    $api = 'https://api.github.com/repos/FFmpeg-Builds/FFmpeg-Builds/releases/'
+    # 「latest」這個標籤在每日建置更新時會暫時不存在（下載回 404），這時改用最近一次的 autobuild 版本
+    foreach ($path in @('tags/latest', 'latest')) {
+        try {
+            $rel = Invoke-RestMethod ($api + $path) -TimeoutSec 20
+            $best = $null
+            $bestVer = [version]'0.0'
+            # 檔名有兩種：ffmpeg-n9.1-latest-win64-gpl-9.1.zip（latest）、ffmpeg-n9.1-58-g<commit>-win64-gpl-9.1.zip（autobuild）
+            foreach ($a in $rel.assets) {
+                if ($a.name -match '^ffmpeg-n(\d+\.\d+)[^/\s]*-win64-gpl-[\d.]+\.zip$') {
+                    $v = [version]$Matches[1]
+                    if ($v -gt $bestVer) { $bestVer = $v; $best = $a }
+                }
             }
-        }
-        if ($best) { return @{ Url = $base + $best; Name = $best; Checksums = $base + 'checksums.sha256' } }
-    } catch { }
+            if ($best) {
+                $sums = $rel.assets | Where-Object { $_.name -eq 'checksums.sha256' } | Select-Object -First 1
+                $sumsUrl = if ($sums) { $sums.browser_download_url } else { $null }
+                return @{ Url = $best.browser_download_url; Name = $best.name; Checksums = $sumsUrl }
+            }
+        } catch { }
+    }
     $name = 'ffmpeg-master-latest-win64-gpl.zip'
     return @{ Url = $base + $name; Name = $name; Checksums = $base + 'checksums.sha256' }
 }
@@ -265,8 +274,16 @@ if ($SkipFfmpeg) {
         Write-Host "    下載 $($ff.Name)（約 200 MB）…"
         & curl.exe -L --fail --retry 3 -o $zip $ff.Url
         if ($LASTEXITCODE -ne 0) { throw 'FFmpeg 下載失敗' }
-        $sums = try { (Invoke-WebRequest $ff.Checksums -UseBasicParsing -TimeoutSec 30).Content } catch { $null }
-        if ($sums -is [byte[]]) { $sums = [Text.Encoding]::UTF8.GetString($sums) }
+        $sums = $null
+        if ($ff.Checksums) {
+            try {
+                # GitHub 以 application/octet-stream 回傳，Content 會是 byte[]；
+                # 寫成 $sums = try { ... } 的話陣列會被管線拆成 object[]，後面比對不到檔名而略過驗證
+                $resp = Invoke-WebRequest $ff.Checksums -UseBasicParsing -TimeoutSec 30
+                $sums = $resp.Content
+                if ($sums -isnot [string]) { $sums = [Text.Encoding]::UTF8.GetString([byte[]]$sums) }
+            } catch { $sums = $null }
+        }
         $line = if ($sums) { ($sums -split "`n") | Where-Object { $_ -match [regex]::Escape($ff.Name) } | Select-Object -First 1 }
         if ($line) {
             $expected = ($line -split '\s+')[0].ToLowerInvariant()
