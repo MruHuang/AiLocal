@@ -124,7 +124,7 @@ Invoke-RestMethod http://localhost:8686/gateway/models | select name, sizeGB
 
 待辦（伺服器實機確認）：
 
-1. **FFmpeg 還沒裝上**：2026-12-24 22:28 使用者執行 `install.cmd` 後，正式服務已是新版（`/gateway/catalog`、四個頁面、manifest、新模型都確認過），但 FFmpeg 下載 404，`/gateway/travel/status` 回 `available:false`。原因與修正見下面「FFmpeg 下載」；修正後要再執行一次 `install.cmd`（UAC 要本人按，Claude 代為啟動會被取消），然後確認旅遊剪輯側欄顯示的 FFmpeg 版本與編碼方式。
+1. （已完成，2026-12-24 22:37）正式服務已更新到新版並裝好 FFmpeg n9.1：`/gateway/travel/status` 回 `available:true`、`nvenc:true`、`zscale:true`；直接用 `h264_nvenc` 編一段 2 秒測試影片成功。在 :8686 實測過四個頁面、manifest 可安裝、qwen3.5:9b 對話（約 80 tok/s）與聯網搜尋。服務開關（暫停／啟動）這次沒有按。之後要重裝時，`install.cmd` 的 UAC 要使用者本人按（Claude 代為啟動會被取消）。
 2. 旅遊剪輯用真實影片跑一次 ①～④：確認 NVENC 硬體編碼（側欄顯示的編碼方式）、FFmpeg 9.1 正式版、iPhone HEIC 照片能不能讀。
 3. 用真實模型檢查品質：qwen3.5:9b 看畫面的描述與評分、剪輯腳本 JSON 是否穩定、統計報告內容；聯網搜尋查到資料後的回答仍會出錯（例如把 .NET 10 的發布年份寫錯），可以試試開「思考」或改用 gpt-oss:20b。
 4. 用手機實際安裝 App（iPhone Safari、Android Chrome 各一次），確認圖示、抽屜側欄與鍵盤彈出時的版面。
