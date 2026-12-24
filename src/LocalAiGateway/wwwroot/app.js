@@ -1,5 +1,5 @@
 import {
-  loadJson, saveJson, loadSettings, saveSettings, apiUrl, apiHeaders, renderMarkdown, splitThink, enhanceCode,
+  loadJson, saveJson, loadSettings, saveSettings, apiUrl, apiHeaders, renderMarkdown, splitThink, enhanceCode, copyText,
   loadCatalog, loadModelInfo, hasCap, isChatModel, pickModel, modelLabel, streamChat, tokensPerSecond, markNav
 } from './common.js';
 
@@ -91,13 +91,33 @@ function createMessageEl(msg, done) {
   else fillAssistantBody(body, msg, done);
   wrap.appendChild(role);
   wrap.appendChild(body);
-  if (msg.meta) {
-    var meta = document.createElement('div');
-    meta.className = 'meta';
-    meta.textContent = msg.meta;
-    wrap.appendChild(meta);
-  }
+  if (msg.meta) wrap.appendChild(createMetaEl(msg));
   return wrap;
+}
+
+/** 回答下方的資訊列：模型、耗時、速度，以及「複製」按鈕（複製回答的 Markdown，不含思考過程）。 */
+function createMetaEl(msg) {
+  var meta = document.createElement('div');
+  meta.className = 'meta';
+  var info = document.createElement('span');
+  info.textContent = msg.meta;
+  meta.appendChild(info);
+  if (msg.role === 'assistant') {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn small-btn';
+    btn.textContent = '複製';
+    btn.setAttribute('aria-label', '複製這則回答');
+    btn.addEventListener('click', function () {
+      copyText(splitThink(msg.content, msg.reasoning).answer.trim()).then(function (ok) {
+        if (!ok) return;
+        btn.textContent = '已複製';
+        setTimeout(function () { btn.textContent = '複製'; }, 1500);
+      });
+    });
+    meta.appendChild(btn);
+  }
+  return meta;
 }
 
 function renderMessages(state, els) {
@@ -292,10 +312,7 @@ function sendMessage(state, els, refresh) {
       (speed ? ' · ' + speed : '') + (note ? ' · ' + note : '');
     persistChats(state);
     paint(true);
-    var meta = document.createElement('div');
-    meta.className = 'meta';
-    meta.textContent = reply.meta;
-    replyEl.appendChild(meta);
+    replyEl.appendChild(createMetaEl(reply));
     refreshLoaded(state, els);
   }
 

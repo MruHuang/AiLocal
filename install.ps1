@@ -102,7 +102,11 @@ Start-Transcript -Path (Join-Path $InstallDir 'install.log') -Append | Out-Null
 try {
 # ---------- 1. 環境檢查 ----------
 Step '檢查硬體環境'
-$ramGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+# 以實際安裝的記憶體容量判斷：TotalPhysicalMemory 會扣掉內顯與硬體保留的部分（32GB 常顯示 31.x），
+# 四捨五入後可能少 1GB，導致剛好達標的模型被跳過
+$installedRam = (Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue | Measure-Object -Property Capacity -Sum).Sum
+$ramGB = if ($installedRam) { [int][math]::Round($installedRam / 1GB) }
+         else { [int][math]::Ceiling((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB) }
 Ok "系統記憶體：$ramGB GB"
 $nvsmi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
 if ($nvsmi) {
@@ -216,7 +220,7 @@ if (-not $SkipModels) {
         $wanted = @()
         foreach ($m in $catalog) {
             if (-not $m.enabled) { continue }
-            if ($ramGB -lt $m.minRamGB) { Warn "跳過 $($m.name)：需要系統記憶體 $($m.minRamGB) GB 以上"; continue }
+            if ($ramGB -lt $m.minRamGB) { Warn "跳過 $($m.name)：需要系統記憶體 $($m.minRamGB) GB 以上（仍要安裝可加參數 -Models $($m.name)）"; continue }
             $wanted += $m.name
         }
     }

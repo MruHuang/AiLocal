@@ -25,10 +25,12 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 | `wwwroot/common.js` | 頁面共用模組：設定、API、`streamChat`（原生 `/api/chat`，可控制 `think`）、模型挑選 |
 | `wwwroot/stats-core.js` | 統計引擎（純函式、無 DOM）：表格解析、統計、自動摘要、給 AI 的提示 |
 | `tests/stats-core.test.mjs` | 統計引擎單元測試（不需套件） |
+| `docs/ROADMAP.md` | 接下來的功能規劃與順序（階段 0～5）、伺服器硬體與模型分工 |
 
 ## 開發慣例
 
 - 介面文字與文件用繁體中文。
+- 這個 repo 是公開的：伺服器 IP、API Key、帳密、token 一律不寫進檔案或 commit。
 - 前端用原生 ES module，不用框架、不加全域變數；使用者資料用 `textContent` 或 `escapeHtml`，Markdown 一律經 DOMPurify。圖表是自繪 SVG：有鍵盤操作與表格檢視，配色在 `style.css` 的 `--chart-*`（淺色、深色各一組）。
 - `.ps1` 必須是 **UTF-8 含 BOM**，而且要能在 Windows PowerShell 5.1 執行；`.cmd`、`.ps1` 由 `.gitattributes` 在 checkout 時轉成 CRLF。
 - 統計數字一律由 `stats-core.js` 計算，AI 只負責解讀與撰寫報告。改了統計引擎就跑單元測試。
@@ -49,19 +51,24 @@ CI（`.github/workflows/build.yml`）在 push 到 main 與 PR 時執行上面這
 
 2026-12 的功能是在沒有 Ollama 與 NVIDIA 的開發機上驗證的：用 Python 標準函式庫寫的模擬 Ollama（回應 `/api/tags`、`/api/show`、`/api/chat`）、發行到暫存資料夾的閘道（環境變數 `Gateway__OllamaUrl`、`Travel__WorkDirectory`、`Travel__FfmpegPath`），再以 DevTools protocol 操作 headless Edge 實測三個頁面。這些測試腳本沒有放進專案；在伺服器上可以直接用真的 Ollama 測。
 
-## 目前進度（2026-12-23）
+## 目前進度（2026-12-24）
 
 已完成並合併到 main：
 
 - 模型更新：qwen3.5:9b（主力，看得懂圖片）、qwen3.6:35b-a3b、gemma4:12b-it-qat、gpt-oss:20b、qwen3-embedding:0.6b；自動補完維持 qwen2.5-coder:1.5b-base（較新的模型在 Ollama 上不支援 FIM）。
 - 旅遊剪輯與統計分析兩個新頁面；對話頁支援圖片與截圖、思考模式切換、統計分析師角色。
 - 安裝程式：FFmpeg 下載與 SHA256 驗證、Ollama 版本檢查、設定檔合併；解除安裝預設保留旅遊專案（加 `-RemoveTravel` 才刪）。
+- 伺服器已安裝完成，其他電腦的 VS Code（Continue）已連上。
+- 網頁的複製功能：從外部以 http 連線（沒有 Clipboard API）時改用 execCommand，對話框開著時也能複製；仍失敗就開「請手動複製」視窗。對話頁每則回答下方新增「複製」（複製回答的 Markdown，不含思考過程）。
+- 安裝程式改用實際安裝的記憶體容量（`Win32_PhysicalMemory`）判斷要裝哪些模型；原本用扣掉內顯與保留記憶體後的數字，32GB 可能被判成 31GB 而跳過 qwen3.6:35b-a3b。
 
-下一步（要在伺服器實機確認）：
+伺服器硬體：RTX 4070 Ti（12GB）、Ryzen 7 9800X3D、系統記憶體 16 或 32GB（待確認）。一律從外部連線。
 
-1. 執行 `install.cmd`，確認整個安裝流程：Ollama 自動更新、模型下載、FFmpeg 9.1 下載與校驗、閘道服務啟動。
+**接下來的功能與順序在 [docs/ROADMAP.md](docs/ROADMAP.md)**：階段 0 外部連線安全 → 1 開發工具（.NET 10、VS Code 內建 Agent 取代 Continue、Agent 專用模型版本）→ 2 共用基礎（背景佇列、來源連接、續傳上傳、同步工具）→ 3 影片素材庫 → 4 專案分析 → 5 MCP 與 API 整合。
+
+另外要在伺服器實機確認：
+
+1. 開工前先 `git status`：伺服器上如果有沒推上 GitHub 的修改（例如提供 `/setup-vscode.ps1` 下載），先 commit 推上來。
 2. 旅遊剪輯用真實影片跑一次 ①～④：確認 NVENC 硬體編碼（側欄顯示的編碼方式）、FFmpeg 9.1 正式版、iPhone HEIC 照片能不能讀。
 3. 用真實模型檢查品質：qwen3.5:9b 看畫面的描述與評分、剪輯腳本 JSON 是否穩定、統計報告內容；必要時調整提示詞或 `models.json`。
-4. 依伺服器的顯示記憶體檢討模型選擇（安裝程式目前只依系統記憶體略過模型）。
-5. .NET 8 已於 2026-11-10 停止支援，建議另外升級到 .NET 10（csproj、`install.ps1` 的 SDK 下載、CI）。
-6. Continue 擴充已停止開發（最後版本 2.0.0），之後可能需要替代方案。
+4. 記憶體如果是 32GB，確認 qwen3.6:35b-a3b 有裝（`install.log` 有「跳過」就在伺服器執行 `C:\AiLocal\ollama\ollama.exe pull qwen3.6:35b-a3b`，再重跑各台的 setup-vscode）。

@@ -810,7 +810,7 @@ function bind() {
   [els.planTitle, els.planDesc, els.planTags].forEach(function (x) { x.addEventListener('input', markDirty); });
   els.btnCopyDesc.addEventListener('click', function () {
     var text = [els.planTitle.value.trim(), els.planDesc.value.trim(), els.planTags.value.trim()].filter(Boolean).join('\n\n');
-    copyText(text).then(function (ok) { els.btnCopyDesc.textContent = ok ? '已複製' : '複製失敗，請手動選取'; });
+    copyText(text).then(function (ok) { els.btnCopyDesc.textContent = ok ? '已複製' : '複製說明與 Hashtag'; });
     setTimeout(function () { els.btnCopyDesc.textContent = '複製說明與 Hashtag'; }, 2000);
   });
 

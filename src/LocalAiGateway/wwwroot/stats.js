@@ -1086,7 +1086,7 @@ function bind() {
   });
   els.btnCopyReport.addEventListener('click', function () {
     copyText(state.transcript).then(function (ok) {
-      els.btnCopyReport.textContent = ok ? '已複製' : '複製失敗';
+      els.btnCopyReport.textContent = ok ? '已複製' : '複製報告';
       setTimeout(function () { els.btnCopyReport.textContent = '複製報告'; }, 1500);
     });
   });

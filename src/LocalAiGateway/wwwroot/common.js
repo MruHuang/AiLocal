@@ -120,7 +120,7 @@ export function enhanceCode(container) {
     btn.textContent = '複製';
     btn.addEventListener('click', function () {
       copyText(block.innerText).then(function (ok) {
-        btn.textContent = ok ? '已複製' : '請手動選取複製';
+        btn.textContent = ok ? '已複製' : '複製';
         setTimeout(function () { btn.textContent = '複製'; }, 1500);
       });
     });
@@ -128,26 +128,91 @@ export function enhanceCode(container) {
   });
 }
 
-/** 複製文字；http 網址（非 localhost）沒有 Clipboard API 時改用 execCommand。 */
+/**
+ * 複製文字。https 與 localhost 用 Clipboard API；從外部以 http 連線時沒有 Clipboard API，改用 execCommand。
+ * 兩者都失敗時開一個已全選文字的視窗讓使用者手動複製，並回傳 false。
+ */
 export function copyText(text) {
-  if (navigator.clipboard && window.isSecureContext) {
-    return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return legacyCopy(text); });
+  text = String(text == null ? '' : text);
+  function fallback() {
+    if (legacyCopy(text)) return true;
+    showManualCopy(text);
+    return false;
   }
-  return Promise.resolve(legacyCopy(text));
+  if (navigator.clipboard && window.isSecureContext) {
+    return navigator.clipboard.writeText(text).then(function () { return true; }, fallback);
+  }
+  return Promise.resolve(fallback());
 }
 
 function legacyCopy(text) {
+  // 開著的對話框（showModal）以外的元素都不能選取，所以要放進對話框裡
+  var modals = document.querySelectorAll('dialog[open]');
+  var host = modals.length ? modals[modals.length - 1] : document.body;
+  var span = document.createElement('span');
+  span.textContent = text;
+  span.style.cssText = 'position:fixed;top:0;left:0;clip:rect(0,0,0,0);white-space:pre;' +
+    '-webkit-user-select:text;user-select:text';
+  // 直接指定剪貼簿內容，不帶網頁樣式、換行也不會變
+  var copied = false;
+  span.addEventListener('copy', function (e) {
+    if (!e.clipboardData) return;
+    e.preventDefault();
+    e.clipboardData.setData('text/plain', text);
+    copied = true;
+  });
+  host.appendChild(span);
+
+  var active = document.activeElement;
+  var sel = window.getSelection();
+  var saved = [];
+  for (var i = 0; sel && i < sel.rangeCount; i++) saved.push(sel.getRangeAt(i));
+  var ok = false;
+  try {
+    var range = document.createRange();
+    range.selectNodeContents(span);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    ok = document.execCommand('copy') && (copied || sel.toString().length > 0);
+  } catch (e) {
+    ok = false;
+  }
+  if (sel) {
+    sel.removeAllRanges();
+    saved.forEach(function (r) { sel.addRange(r); });
+  }
+  span.remove();
+  if (active && active !== document.activeElement && typeof active.focus === 'function') active.focus();
+  return ok;
+}
+
+function showManualCopy(text) {
+  var dlg = document.createElement('dialog');
+  dlg.className = 'manual-copy';
+  dlg.setAttribute('aria-label', '請手動複製');
+  var title = document.createElement('h2');
+  title.textContent = '請手動複製';
+  var hint = document.createElement('p');
+  hint.className = 'muted';
+  hint.textContent = '瀏覽器不允許自動複製。文字已全選，請按 Ctrl+C（Mac 按 ⌘+C；手機長按後選「拷貝」）。';
   var ta = document.createElement('textarea');
   ta.value = text;
-  ta.setAttribute('readonly', '');
-  ta.style.position = 'fixed';
-  ta.style.opacity = '0';
-  document.body.appendChild(ta);
+  ta.rows = 10;
+  ta.readOnly = true;
+  var actions = document.createElement('div');
+  actions.className = 'dlg-actions';
+  var close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'btn';
+  close.textContent = '關閉';
+  close.addEventListener('click', function () { dlg.close(); });
+  actions.appendChild(close);
+  dlg.addEventListener('close', function () { dlg.remove(); });
+  dlg.append(title, hint, ta, actions);
+  document.body.appendChild(dlg);
+  dlg.showModal();
+  ta.focus();
   ta.select();
-  var ok = false;
-  try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
-  document.body.removeChild(ta);
-  return ok;
 }
 
 export function downloadText(fileName, text, type) {
