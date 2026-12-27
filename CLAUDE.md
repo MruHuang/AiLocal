@@ -25,7 +25,8 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 | `wwwroot/common.js` | 頁面共用模組：設定、API、`streamChat`（原生 `/api/chat`，可控制 `think`、可帶 `tools`）、模型挑選、導覽列與「安裝 App」按鈕 |
 | `wwwroot/app.js` | 對話頁：圖片附件、思考切換、聯網搜尋的工具呼叫迴圈、服務開關 |
 | `wwwroot/stats-core.js` | 統計引擎（純函式、無 DOM）：表格解析、統計、自動摘要、給 AI 的提示 |
-| `tests/stats-core.test.mjs` | 統計引擎單元測試（不需套件） |
+| `wwwroot/stats-api.js`、`StatsEndpoints.cs` | API 的統計分析模式 `POST /gateway/stats/analyze`：閘道用 Jint 在伺服器端執行 `stats-api.js`（它呼叫 `stats-core.js`），再請模型寫報告 |
+| `tests/stats-core.test.mjs`、`tests/stats-api.test.mjs` | 統計引擎與統計 API 的單元測試（不需套件） |
 | `docs/ROADMAP.md` | 接下來的功能規劃與順序（階段 0～5）、伺服器硬體與模型分工 |
 
 ## 開發慣例
@@ -66,6 +67,14 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 
 **API 串接說明** `api-guide.html` + `api-guide.js`（對話頁側欄的「🔌 API 串接說明」）：給要呼叫模型的其他程式看的。依填入的位址、Key、模型產生 curl／PowerShell／C#（OpenAI SDK、HttpClient）／Python／JavaScript 範例，「測試連線」會從瀏覽器打 `/v1/chat/completions`；另有端點表、常用做法與錯誤碼。和 `guide.html` 共用 `style.css` 的 `.guide` 樣式。改範例時注意：沒填 Key 的示意文字必須是 ASCII（標頭放中文，fetch 與 HttpClient 會丟例外）；PowerShell 5.1 的內容要先轉 UTF-8 位元組；閘道的行為有改（驗證、錯誤碼、上限）要同步更新這一頁的說明。2026-12-27 用模擬 Ollama 實際執行過 Python 以外的每個範例（這台沒有 Python）。
 
+**API 的統計分析模式** `POST /gateway/stats/analyze`（`StatsEndpoints.cs`；說明在 `api-guide.html` 的「統計分析模式」）
+
+- 輸入：JSON（`csv` 或 `rows`，另有 `report`、`question`、`model`、`transpose`、`unit`、`delimiter`），或直接送 CSV 文字（`Content-Type: text/*`，選項放網址參數；UTF-8、UTF-16、Big5 都可以）。上限 20 MB、40 萬個儲存格。
+- 輸出：統計量（`series[].stats` 或 `measures[].stats`）、`summary`（每個指標一句話，和網頁的「重點摘要」相同）、`report`（模型寫的 Markdown）。資料無法分析回 422；報告產生不了（暫停、Ollama 連不上、逾時）仍回 200，`report` 是 null、原因在 `reportError`。
+- 計算不另外用 C# 重寫：閘道用 Jint（JS 直譯器）載入 `wwwroot/stats-api.js`，每個請求一個新的 Engine（30 秒逾時、同時最多 2 個）。Jint 的 `LimitMemory` 算的是累計配置量，不是同時佔用量，所以設得很寬。
+- **`stats-core.js` 不能用 `toLocaleString`、`Intl` 這類各引擎結果不同的功能**（Jint 的四捨五入和 V8 不一樣）；`fmt` 因此改成自己對最短十進位字串進位。改了引擎後，除了跑兩個單元測試，最好再比對一次閘道與 Node 的輸出（2026-12-27 用時間序列、類別、20,000 列三份資料比對，JSON 逐字相同）。
+- 預設模型依模型目錄的角色順序：main、reasoning、general、coder-max、coder。
+
 **驗證與鎖定**：只有 loopback（localhost / 127.0.0.1）算本機、可免 Key；在伺服器上用區網位址開網頁也需要 Key。帶錯 Key 10 次鎖定該 IP 15 分鐘（紀錄在記憶體，重啟服務就清除），沒帶 Key 不計入。
 
 ## 建置與測試
@@ -74,6 +83,7 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 dotnet build src/LocalAiGateway -c Release
 dotnet build samples/csharp -c Release
 node tests/stats-core.test.mjs
+node tests/stats-api.test.mjs
 Get-ChildItem src/LocalAiGateway/wwwroot -Filter *.js | ForEach-Object { node --check $_.FullName }
 ```
 

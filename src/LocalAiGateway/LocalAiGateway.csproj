@@ -12,6 +12,8 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="8.0.1" />
+    <!-- 在伺服器上執行 wwwroot/stats-core.js（統計分析 API），和網頁用同一份計算程式 -->
+    <PackageReference Include="Jint" Version="4.19.0" />
   </ItemGroup>
 
   <ItemGroup>

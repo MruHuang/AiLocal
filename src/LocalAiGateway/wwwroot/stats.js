@@ -283,10 +283,7 @@ function seriesById(id) {
   return state.ds.series.find(function (s) { return s.id === id; });
 }
 
-function unitFor(s) {
-  if (s.isRate) return /%/.test(s.name) ? '' : '%';
-  return s.unit || '';
-}
+function unitFor(s) { return core.displayUnit(s); }
 
 function renderPicker() {
   els.seriesPicker.innerHTML = '';
@@ -372,19 +369,7 @@ function renderKpis() {
   }
 }
 
-function categoricalSentence(m, cs) {
-  if (!cs.n) return m.name + '：沒有資料。';
-  var top = cs.items[0];
-  var bottom = cs.items[cs.items.length - 1];
-  var t = m.name + '：共 ' + cs.n + ' 項';
-  if (cs.total !== undefined) t += '，合計 ' + core.fmt(cs.total);
-  t += '；最高為 ' + top.label + '（' + core.fmt(top.value) + (top.share !== undefined ? '，占 ' + top.share.toFixed(1) + '%' : '') + '）';
-  t += '，最低為 ' + bottom.label + '（' + core.fmt(bottom.value) + '）';
-  t += '；平均 ' + core.fmt(cs.mean) + '、中位數 ' + core.fmt(cs.median) + '。';
-  if (cs.top3Share !== undefined) t += '前三名合計占 ' + cs.top3Share.toFixed(1) + '%。';
-  if (cs.totalRow && cs.totalDiff) t += '表中「' + cs.totalRow.label + '」與各項加總相差 ' + core.fmtSigned(cs.totalDiff) + '，請確認是否有未列出的項目。';
-  return t;
-}
+function categoricalSentence(m, cs) { return core.describeCategory(m, cs); }
 
 function renderSummary() {
   els.summaryList.innerHTML = '';

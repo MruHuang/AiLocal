@@ -61,6 +61,62 @@
       <pre class="cmd"><code id="sample"></code><button type="button" class="copy-btn" data-copy="sample">複製</button></pre>
       <p class="note" id="sampleNote"></p>
 
+      <h2 id="stats">統計分析模式</h2>
+      <p>把表格資料（CSV，或程式裡的二維陣列）送到 <code>POST /gateway/stats/analyze</code>，一次拿回三樣東西：程式算好的<b>統計量</b>、每個指標一句話的<b>摘要</b>，以及模型寫的<b>分析報告</b>（Markdown）。計算用的是和「統計分析」頁面同一套引擎，所以數字和網頁上看到的完全一樣；模型只負責解讀與撰寫，不會自己算數字。</p>
+      <ul>
+        <li>會自動判斷資料是<b>時間序列</b>（年、半年、季、月、日；民國年也可以）還是<b>類別資料</b>（例如各縣市、各產品），並找出標題列、單位、附註與合計列。</li>
+        <li>時間序列會算：最新值與較上期、較去年同期的變動、年複合成長率、線性趨勢、季節指數、異常變動、指標之間的相關係數。類別資料會算：排名、占比、集中度。</li>
+        <li>只要數字、不需要報告時加上 <code>report=false</code>，不會用到模型，通常一秒內回應。</li>
+      </ul>
+
+      <div class="tabs" role="tablist" aria-label="統計分析範例的程式語言" id="statsTabs"></div>
+      <pre class="cmd"><code id="statsSample"></code><button type="button" class="copy-btn" data-copy="statsSample">複製</button></pre>
+      <p class="note" id="statsNote"></p>
+      <div class="actions">
+        <button type="button" class="btn" id="btnStatsTest">用範例資料試跑</button>
+        <span class="note">送出一份 12 個月的虛構營收資料（不產生報告），顯示回傳的摘要。</span>
+      </div>
+      <div id="statsResult" class="test-result" role="status" aria-live="polite"></div>
+
+      <h3>請求</h3>
+      <p>兩種送法擇一：</p>
+      <ul>
+        <li><b>直接送 CSV</b>：內容就是 CSV 文字，<code>Content-Type: text/csv</code>；選項放在網址參數，例如 <code>?report=false</code>。UTF-8 與 Big5（Excel 另存的 CSV）都可以，逗號、Tab、分號分隔會自動判斷。</li>
+        <li><b>送 JSON</b>：<code>Content-Type: application/json</code>，欄位如下。</li>
+      </ul>
+      <div class="table-wrap">
+        <table class="ep">
+          <tr><th>欄位</th><th>說明</th></tr>
+          <tr><td><code>csv</code></td><td>CSV 文字。和 <code>rows</code> 擇一。</td></tr>
+          <tr><td><code>rows</code></td><td>二維陣列，第一列是欄位名稱，例如 <code>[["年月","營收"],["2024-01",120],["2024-02",135]]</code>。儲存格可以是數字或文字。</td></tr>
+          <tr><td><code>report</code></td><td>要不要請模型寫報告，預設 <code>true</code>。</td></tr>
+          <tr><td><code>question</code></td><td>想問的問題。有填的話，報告會針對這個問題回答，而不是寫完整報告。</td></tr>
+          <tr><td><code>model</code></td><td>寫報告的模型，不填則用伺服器的主力模型。</td></tr>
+          <tr><td><code>transpose</code></td><td><code>true</code> 表示先把行列互換（期間排在第一列而不是第一欄，而自動判斷不對時使用）。</td></tr>
+          <tr><td><code>unit</code></td><td>單位，例如 <code>"萬元"</code>；資料裡已經寫了「單位：…」就不用填。</td></tr>
+          <tr><td><code>delimiter</code></td><td>CSV 的分隔字元，不填則自動判斷；Tab 寫成 <code>"\t"</code>。</td></tr>
+        </table>
+      </div>
+
+      <h3>回應</h3>
+      <div class="table-wrap">
+        <table class="ep">
+          <tr><th>欄位</th><th>說明</th></tr>
+          <tr><td><code>kind</code></td><td><code>"timeseries"</code>（時間序列）或 <code>"categorical"</code>（類別資料）。</td></tr>
+          <tr><td><code>summary</code></td><td>字串陣列，每個指標一句話的摘要，可以直接顯示給使用者。</td></tr>
+          <tr><td><code>report</code></td><td>模型寫的 Markdown 報告；沒有要求報告或產生失敗時是 <code>null</code>。</td></tr>
+          <tr><td><code>reportError</code></td><td>報告沒有產生的原因（例如伺服器暫停 AI、模型不存在）。<b>這時狀態碼仍是 200</b>，統計量照常回傳，請檢查這個欄位。</td></tr>
+          <tr><td><code>model</code>、<code>reportSeconds</code></td><td>寫報告的模型與花費的秒數。</td></tr>
+          <tr><td><code>title</code>、<code>unit</code>、<code>notes</code>、<code>warnings</code></td><td>從資料裡讀到的標題、單位、附註，以及資料處理時的提醒（例如有重複的期間）。</td></tr>
+          <tr><td><code>frequency</code>、<code>periods</code></td><td>時間序列：頻率（<code>Y</code> 年、<code>H</code> 半年、<code>Q</code> 季、<code>M</code> 月、<code>D</code> 日）與每一期的名稱。</td></tr>
+          <tr><td><code>series[]</code></td><td>時間序列的每個指標：<code>name</code>、<code>unit</code>、<code>isRate</code>（是否為比率類）、<code>values</code>（與 <code>periods</code> 對齊，缺值是 <code>null</code>）、<code>summary</code>、<code>stats</code>。</td></tr>
+          <tr><td><code>series[].stats</code></td><td><code>last</code>（最新值）、<code>pop</code>（較上期）、<code>yoy</code>（較去年同期）、<code>cagr</code>（年複合成長率 %）、<code>trend</code>（每年變動與 R²）、<code>seasonal</code>（季節指數）、<code>outliers</code>（異常變動）、<code>mean</code>、<code>median</code>、<code>std</code>、<code>min</code>、<code>max</code> 等。變動的 <code>abs</code> 是差值、<code>pct</code> 是百分比；比率類指標只有 <code>abs</code>（百分點）。資料不足以計算的項目不會出現。</td></tr>
+          <tr><td><code>correlations[]</code></td><td>指標兩兩之間的相關係數：<code>a</code>、<code>b</code>、<code>r</code>（水準值）、<code>rChange</code>（期變動）、<code>n</code>。</td></tr>
+          <tr><td><code>categories</code>、<code>measures[]</code></td><td>類別資料：類別名稱，以及每個數值欄位的 <code>values</code>、<code>summary</code>、<code>stats</code>（<code>items</code> 是由大到小的排名與占比 <code>share</code>，另有 <code>total</code>、<code>top3Share</code>、<code>hhi</code>）。</td></tr>
+        </table>
+      </div>
+      <p class="note">資料看不懂（例如找不到數值欄位）時回 <b>422</b> 與 <code>{"error":"原因"}</code>。上限：內容 20 MB、40 萬個儲存格。含報告的請求通常要 30 秒到 2 分鐘，逾時請設長一點。</p>
+
       <h2>端點一覽</h2>
       <div class="table-wrap">
         <table class="ep">
@@ -74,6 +130,7 @@
           <tr><td><code>GET /api/tags</code></td><td>已安裝的模型（Ollama 原生格式）。</td></tr>
           <tr><td><code>GET /gateway/models</code></td><td>已安裝的模型與能力（<code>vision</code> 看圖、<code>tools</code> 工具呼叫、<code>thinking</code> 思考、<code>embedding</code> 向量）。</td></tr>
           <tr><td><code>GET /gateway/catalog</code></td><td>模型目錄：每個模型建議的用途。</td></tr>
+          <tr><td><code>POST /gateway/stats/analyze</code></td><td>統計分析：送表格資料，回統計量、摘要與報告。用法見上面的<a href="#stats">統計分析模式</a>。</td></tr>
           <tr><td><code>POST /gateway/web/search</code></td><td>由伺服器上網搜尋。送 <code>{"query":"關鍵字","max":6}</code>，回 <code>{"results":[{"title","url","snippet"}]}</code>。</td></tr>
           <tr><td><code>POST /gateway/web/fetch</code></td><td>由伺服器讀取公開網頁並轉成純文字。送 <code>{"url":"https://…","maxChars":12000}</code>，回 <code>{"title","url","text"}</code>。</td></tr>
           <tr><td><code>GET /health</code></td><td>服務狀態，不需要 Key。</td></tr>

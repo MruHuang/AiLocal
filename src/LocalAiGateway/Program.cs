@@ -70,7 +70,7 @@ app.Use(async (ctx, next) =>
     await next();
     var p = ctx.Request.Path;
     // 旅遊剪輯只記錄會改變資料的操作（網頁每秒輪詢進度的 GET 不記）
-    if (p.StartsWithSegments("/v1") || p.StartsWithSegments("/api") || p.StartsWithSegments("/gateway/web") ||
+    if (p.StartsWithSegments("/v1") || p.StartsWithSegments("/api") || p.StartsWithSegments("/gateway/web") || p.StartsWithSegments("/gateway/stats") ||
         (p.StartsWithSegments("/gateway/travel") && !HttpMethods.IsGet(ctx.Request.Method)))
         log.Write($"{ctx.Connection.RemoteIpAddress} {ctx.Request.Method} {p} {ctx.Response.StatusCode} {sw.ElapsedMilliseconds}ms");
 });
@@ -205,6 +205,7 @@ app.MapPost("/gateway/web/fetch", async (WebFetchRequest req, WebTools web, Canc
 
 app.MapCatalogEndpoints();
 app.MapTravelEndpoints();
+app.MapStatsEndpoints();
 
 // 反向代理到 Ollama：/v1/*（OpenAI 相容）與 /api/*（Ollama 原生）
 app.Map("/v1/{**rest}", Proxy);

@@ -167,6 +167,14 @@ curl http://localhost:8686/api/chat -H "Authorization: Bearer <API_KEY>" -H "Con
   -d "{\"model\":\"qwen3.5:9b\",\"think\":false,\"stream\":false,\"messages\":[{\"role\":\"user\",\"content\":\"你好\"}]}"
 ```
 
+**統計分析模式**：把表格資料（CSV，或 JSON 的二維陣列）送到 `POST /gateway/stats/analyze`，一次拿回程式算好的統計量、每個指標一句話的摘要，以及模型寫的分析報告。計算用的是和「統計分析」頁面同一套引擎，數字和網頁上看到的一樣；加上 `?report=false` 就只回統計量、不用到模型。
+
+```bash
+curl http://localhost:8686/gateway/stats/analyze -H "Authorization: Bearer <API_KEY>" -H "Content-Type: text/csv" --data-binary @data.csv
+```
+
+欄位說明與各語言範例在「API 串接說明」頁面的「統計分析模式」一節。
+
 ### 6. 安裝成 App（手機、平板與桌面）
 網頁可以安裝成 App：有自己的圖示與視窗、不顯示網址列，手機上左側的對話清單會改成可收合的抽屜。按右上角的 **📲 安裝 App**，瀏覽器支援時會直接跳出安裝視窗，否則會顯示該瀏覽器的操作步驟：
 

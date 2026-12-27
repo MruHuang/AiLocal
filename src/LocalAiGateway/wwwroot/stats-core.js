@@ -809,7 +809,32 @@ export function fmt(v, digits) {
   if (v === null || v === undefined || !isFinite(v)) return '—';
   var a = Math.abs(v);
   var d = digits !== undefined ? digits : a >= 1000 ? 0 : a >= 100 ? 1 : a >= 1 ? 2 : a === 0 ? 0 : 3;
-  return v.toLocaleString('zh-TW', { minimumFractionDigits: 0, maximumFractionDigits: d });
+  // 不用 toLocaleString：各 JS 引擎在進位邊界的結果不完全相同（閘道用 Jint 執行這個檔案）。
+  // 這裡照瀏覽器 toLocaleString 的規則自己做：以最短的十進位寫法（String(數字)）四捨五入，7.305 → 7.31。
+  var s = String(a);
+  if (s.indexOf('e') >= 0) {
+    if (a >= 1) return String(v);
+    s = '0'; // 小於 0.000001，四捨五入後是 0
+  }
+  var parts = s.split('.');
+  var int = parts[0];
+  var frac = parts[1] || '';
+  if (frac.length > d) {
+    var up = frac.charAt(d) >= '5';
+    var digitsStr = int + frac.slice(0, d);
+    if (up) {
+      var arr = digitsStr.split('');
+      var k = arr.length - 1;
+      while (k >= 0 && arr[k] === '9') { arr[k] = '0'; k--; }
+      if (k >= 0) arr[k] = String(Number(arr[k]) + 1);
+      else arr.unshift('1');
+      digitsStr = arr.join('');
+    }
+    int = digitsStr.slice(0, digitsStr.length - d) || '0';
+    frac = d ? digitsStr.slice(digitsStr.length - d) : '';
+  }
+  frac = frac.replace(/0+$/, '');
+  return (v < 0 || Object.is(v, -0) ? '-' : '') + int.replace(/\B(?=(\d{3})+$)/g, ',') + (frac ? '.' + frac : '');
 }
 
 export function fmtSigned(v, digits) {
@@ -865,6 +890,27 @@ export function describeSeries(s, st, unit) {
       }).join('、') + '。';
   }
   return text;
+}
+
+/** 顯示用的單位：比率類一律是 %（名稱已經帶 % 就不重複）。 */
+export function displayUnit(s) {
+  if (s.isRate) return /%/.test(s.name) ? '' : '%';
+  return s.unit || '';
+}
+
+/** 類別資料一個數值欄位的摘要句。 */
+export function describeCategory(m, cs) {
+  if (!cs.n) return m.name + '：沒有資料。';
+  var top = cs.items[0];
+  var bottom = cs.items[cs.items.length - 1];
+  var t = m.name + '：共 ' + cs.n + ' 項';
+  if (cs.total !== undefined) t += '，合計 ' + fmt(cs.total);
+  t += '；最高為 ' + top.label + '（' + fmt(top.value) + (top.share !== undefined ? '，占 ' + top.share.toFixed(1) + '%' : '') + '）';
+  t += '，最低為 ' + bottom.label + '（' + fmt(bottom.value) + '）';
+  t += '；平均 ' + fmt(cs.mean) + '、中位數 ' + fmt(cs.median) + '。';
+  if (cs.top3Share !== undefined) t += '前三名合計占 ' + cs.top3Share.toFixed(1) + '%。';
+  if (cs.totalRow && cs.totalDiff) t += '表中「' + cs.totalRow.label + '」與各項加總相差 ' + fmtSigned(cs.totalDiff) + '，請確認是否有未列出的項目。';
+  return t;
 }
 
 // ---------- 給 AI 的資料摘要 ----------
