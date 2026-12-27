@@ -131,4 +131,4 @@ Invoke-RestMethod http://localhost:8686/gateway/models | select name, sizeGB
 3. 用真實模型檢查品質：qwen3.5:9b 看畫面的描述與評分、剪輯腳本 JSON 是否穩定、統計報告內容；聯網搜尋查到資料後的回答仍會出錯（例如把 .NET 10 的發布年份寫錯），可以試試開「思考」或改用 gpt-oss:20b。
 4. 用手機實際安裝 App（iPhone Safari、Android Chrome 各一次），確認圖示、抽屜側欄與鍵盤彈出時的版面。
 5. 其他電腦重新執行教學頁的一行指令，讓 Continue 改用新模型（程式碼索引換成 qwen3-embedding:0.6b 後會重建索引）。
-6. 確認不再需要後移除舊模型：`ollama rm qwen2.5-coder:14b qwen3:14b deepseek-r1:14b nomic-embed-text`。
+6. 舊模型：`qwen2.5-coder:14b`、`qwen3:14b` 已在 2026-12-27 移除。`deepseek-r1:14b` 使用者決定先保留，不要主動建議刪除。`nomic-embed-text` 等其他電腦都重新執行教學頁指令（第 5 項）之後再問使用者要不要移除。
