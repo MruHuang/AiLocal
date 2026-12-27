@@ -147,8 +147,12 @@ VS Code (Continue) ──────────────┐
 > Continue 官方已停止開發（最後版本 2.0.0），目前仍可正常使用。設定檔在 `%USERPROFILE%\.continue\config.yaml`，重新執行 `setup-vscode.cmd` 會依伺服器上實際安裝的模型重寫（舊檔會備份）。
 
 ### 5. 程式呼叫（OpenAI 相容）
-- Base URL：`http://<伺服器>:8686/v1`
-- API Key：`C:\AiLocal\API_KEY.txt` 的內容
+完整說明在網頁介面左側的 **🔌 API 串接說明**（`http://<伺服器IP>:8686/api-guide.html`）：填入位址、Key、選模型後，會產生可以直接複製的 curl、PowerShell、C#、Python、JavaScript 範例，並可以當場測試連線；另外列出所有端點、常用做法（串流、關閉思考、傳圖片、轉向量）與錯誤碼。重點如下：
+
+- Base URL：`http://<伺服器>:8686/v1`（OpenAI 相容）；Ollama 原生介面是 `http://<伺服器>:8686/api`
+- API Key：`C:\AiLocal\API_KEY.txt` 的內容，放在標頭 `Authorization: Bearer <Key>`（也接受 `x-api-key`）；程式與伺服器在同一台電腦、用 `localhost` 連線時不需要 Key
+- 逾時請設 5～10 分鐘（模型第一次載入要十幾秒，長回答更久）；伺服器暫停 AI 時會回 503
+- 每個模型一次處理一個請求，上下文上限 16,384 tokens
 - 範例：[samples/csharp](samples/csharp)（OpenAI SDK 與 HttpClient 兩種寫法）、[samples/js](samples/js)（原生 fetch 串流）
 
 ```bash

@@ -8,7 +8,7 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 
 - **Ollama** 免安裝版：`C:\AiLocal\ollama`，排程 `AiLocal-Ollama`，只聽 `127.0.0.1:11434`；參數在 `start-ollama.cmd`（上下文 16384、KV q8_0、最多同時載入 3 個模型）。
 - **閘道** `src/LocalAiGateway`（.NET 8，Windows 服務 `LocalAiGateway`，`:8686`）：API Key 驗證（本機可免 Key）、錯誤次數鎖定、CORS、轉送 `/v1/*` 與 `/api/*` 到 Ollama、提供網頁、聯網搜尋、服務開關。
-- **網頁** `wwwroot`：對話 `index.html`、旅遊剪輯 `travel.html`、統計分析 `stats.html`、VS Code 連線教學 `guide.html`；可以安裝成 App（`manifest.webmanifest`）。
+- **網頁** `wwwroot`：對話 `index.html`、旅遊剪輯 `travel.html`、統計分析 `stats.html`、VS Code 連線教學 `guide.html`、API 串接說明 `api-guide.html`；可以安裝成 App（`manifest.webmanifest`）。
 - **安裝** `install.ps1`（`install.cmd` 以系統管理員執行）、`uninstall.ps1`、`scripts/setup-vscode.ps1`（產生 Continue 擴充設定；閘道也在 `/setup-vscode.ps1` 提供下載）。
 - **模型目錄** `models.json`：`role`（main、autocomplete、embed、coder-max、general、reasoning、coder）決定網頁、旅遊剪輯、統計分析與 VS Code 的預設模型；`minRamGB` 讓安裝程式略過記憶體不夠的模型；`retired` 是被取代的舊模型（只提示 `ollama rm`，不自動刪）；Ollama 低於 `minOllamaVersion` 時安裝程式會自動更新。
 
@@ -63,6 +63,8 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 - 如果網頁打不開但需要恢復：刪除 `paused.flag`，再用系統管理員身分執行 `schtasks /Change /TN AiLocal-Ollama /ENABLE` 和 `schtasks /Run /TN AiLocal-Ollama`。
 
 **VS Code 連線教學** `guide.html`：依 `/gateway/catalog` 與 `/gateway/models` 產生一行指令與手動設定的 YAML。`/setup-vscode.ps1` 會去掉 BOM 再提供腳本，其他電腦用 `& ([scriptblock]::Create((irm ...)))` 執行（這種執行方式沒有 `$PSScriptRoot`）。
+
+**API 串接說明** `api-guide.html` + `api-guide.js`（對話頁側欄的「🔌 API 串接說明」）：給要呼叫模型的其他程式看的。依填入的位址、Key、模型產生 curl／PowerShell／C#（OpenAI SDK、HttpClient）／Python／JavaScript 範例，「測試連線」會從瀏覽器打 `/v1/chat/completions`；另有端點表、常用做法與錯誤碼。和 `guide.html` 共用 `style.css` 的 `.guide` 樣式。改範例時注意：沒填 Key 的示意文字必須是 ASCII（標頭放中文，fetch 與 HttpClient 會丟例外）；PowerShell 5.1 的內容要先轉 UTF-8 位元組；閘道的行為有改（驗證、錯誤碼、上限）要同步更新這一頁的說明。2026-12-27 用模擬 Ollama 實際執行過 Python 以外的每個範例（這台沒有 Python）。
 
 **驗證與鎖定**：只有 loopback（localhost / 127.0.0.1）算本機、可免 Key；在伺服器上用區網位址開網頁也需要 Key。帶錯 Key 10 次鎖定該 IP 15 分鐘（紀錄在記憶體，重啟服務就清除），沒帶 Key 不計入。
 

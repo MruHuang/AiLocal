@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>API 串接說明 - AiLocal</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="AiLocal">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#171a21" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <nav class="app-nav" aria-label="功能">
+    <span class="brand">AiLocal</span>
+    <a href="index.html">對話</a>
+    <a href="travel.html">旅遊剪輯</a>
+    <a href="stats.html">統計分析</a>
+  </nav>
+  <main class="page">
+    <div class="guide">
+      <h1>API 串接說明</h1>
+      <p class="lead">讓你自己的程式（網站後端、桌面程式、排程、腳本）呼叫這台伺服器上的模型。介面與 OpenAI 相容，原本接 OpenAI 的程式只要換掉網址和 Key。要設定 VS Code 請看 <a href="guide.html">VS Code 連線教學</a>。</p>
+
+      <h2>需要的三樣東西</h2>
+      <div class="table-wrap">
+        <table>
+          <tr><th>項目</th><th>內容</th></tr>
+          <tr><td>網址（Base URL）</td><td><code id="baseUrl"></code>　OpenAI 相容。Ollama 原生介面是 <code id="nativeUrl"></code></td></tr>
+          <tr><td>API Key</td><td>放在 HTTP 標頭 <code>Authorization: Bearer &lt;Key&gt;</code>（也接受 <code>x-api-key: &lt;Key&gt;</code>）。向伺服器管理者索取，每個程式建議用不同的 Key。<br>程式與伺服器在<b>同一台電腦</b>、用 <code>http://localhost:8686</code> 連線時不需要 Key。</td></tr>
+          <tr><td>模型名稱</td><td>請求裡的 <code>model</code>，要和伺服器上安裝的名稱完全一樣（含冒號後面的部分），清單在下面。</td></tr>
+        </table>
+      </div>
+
+      <div class="card">
+        <label>伺服器位址（你的程式要連的網址）
+          <input type="text" id="server" spellcheck="false">
+        </label>
+        <div id="addrHint" class="note"></div>
+        <label style="margin-top:10px">API Key（只用來產生下面的範例與測試連線，不會存到別的地方）
+          <input type="text" id="key" spellcheck="false" autocomplete="off" placeholder="sk-local-…（留空則範例裡顯示 YOUR_API_KEY）">
+        </label>
+        <label>模型
+          <select id="model"></select>
+        </label>
+        <div id="modelUse" class="note"></div>
+        <div class="actions">
+          <button type="button" class="btn primary" id="btnTest">測試連線</button>
+          <span class="note">從這個瀏覽器送一則「你好」給上面選的模型。</span>
+        </div>
+        <div id="testResult" class="test-result" role="status" aria-live="polite"></div>
+      </div>
+
+      <h2>範例：送出一則對話</h2>
+      <p class="note">範例已帶入上面填的位址、Key 與模型，可以直接複製。</p>
+      <div class="tabs" role="tablist" aria-label="程式語言" id="langTabs"></div>
+      <pre class="cmd"><code id="sample"></code><button type="button" class="copy-btn" data-copy="sample">複製</button></pre>
+      <p class="note" id="sampleNote"></p>
+
+      <h2>端點一覽</h2>
+      <div class="table-wrap">
+        <table class="ep">
+          <tr><th>方法與路徑</th><th>用途</th></tr>
+          <tr><td><code>POST /v1/chat/completions</code></td><td>對話（OpenAI 格式）。加 <code>"stream": true</code> 會以 SSE 逐字回傳。</td></tr>
+          <tr><td><code>POST /v1/embeddings</code></td><td>文字轉向量（OpenAI 格式），模型用 <code id="embedModel">qwen3-embedding:0.6b</code>。</td></tr>
+          <tr><td><code>GET /v1/models</code></td><td>模型清單（OpenAI 格式）。</td></tr>
+          <tr><td><code>POST /api/chat</code></td><td>對話（Ollama 原生格式）：可以用 <code>think</code> 開關思考、用 <code>images</code> 傳圖片、用 <code>tools</code> 做工具呼叫、用 <code>format</code> 指定 JSON Schema。</td></tr>
+          <tr><td><code>POST /api/generate</code></td><td>單次文字產生；帶 <code>suffix</code> 可做程式碼補完（模型用 <code id="fimModel">qwen2.5-coder:1.5b-base</code>）。</td></tr>
+          <tr><td><code>POST /api/embed</code></td><td>文字轉向量（Ollama 原生格式）。</td></tr>
+          <tr><td><code>GET /api/tags</code></td><td>已安裝的模型（Ollama 原生格式）。</td></tr>
+          <tr><td><code>GET /gateway/models</code></td><td>已安裝的模型與能力（<code>vision</code> 看圖、<code>tools</code> 工具呼叫、<code>thinking</code> 思考、<code>embedding</code> 向量）。</td></tr>
+          <tr><td><code>GET /gateway/catalog</code></td><td>模型目錄：每個模型建議的用途。</td></tr>
+          <tr><td><code>POST /gateway/web/search</code></td><td>由伺服器上網搜尋。送 <code>{"query":"關鍵字","max":6}</code>，回 <code>{"results":[{"title","url","snippet"}]}</code>。</td></tr>
+          <tr><td><code>POST /gateway/web/fetch</code></td><td>由伺服器讀取公開網頁並轉成純文字。送 <code>{"url":"https://…","maxChars":12000}</code>，回 <code>{"title","url","text"}</code>。</td></tr>
+          <tr><td><code>GET /health</code></td><td>服務狀態，不需要 Key。</td></tr>
+        </table>
+      </div>
+      <p class="note"><code>/v1/*</code> 與 <code>/api/*</code> 會原封不動轉給 Ollama，其他參數請看 <a href="https://github.com/ollama/ollama/blob/main/docs/api.md" target="_blank" rel="noopener">Ollama API 文件</a>。下載與刪除模型（<code>/api/pull</code>、<code>/api/delete</code> 等）只能在伺服器本機呼叫。</p>
+
+      <h2>常用做法</h2>
+
+      <h3>逐字回傳（串流）</h3>
+      <p>在 <code>/v1/chat/completions</code> 加 <code>"stream": true</code>，回應是一行一行的 <code>data: {…}</code>，每行的 <code>choices[0].delta.content</code> 是新增的文字，最後一行是 <code>data: [DONE]</code>。OpenAI SDK 都內建串流的寫法。</p>
+
+      <h3>要快一點：關閉思考</h3>
+      <p>qwen3.5 這類模型預設會先思考再回答，比較慢。改用原生介面並加上 <code>"think": false</code>：</p>
+      <pre class="cmd"><code id="thinkSample"></code><button type="button" class="copy-btn" data-copy="thinkSample">複製</button></pre>
+      <p class="note">原生介面的回答在 <code>message.content</code>（不是 <code>choices[0].message.content</code>）；不加 <code>"stream": false</code> 的話預設是逐行回傳 JSON。</p>
+
+      <h3>傳圖片</h3>
+      <p>選有「看圖」能力的模型，在原生介面的訊息裡加 <code>images</code>，內容是圖片檔的 Base64 字串（不含 <code>data:image/…;base64,</code> 開頭）：</p>
+      <pre class="cmd"><code id="imageSample"></code><button type="button" class="copy-btn" data-copy="imageSample">複製</button></pre>
+
+      <h3>文字轉向量</h3>
+      <pre class="cmd"><code id="embedSample"></code><button type="button" class="copy-btn" data-copy="embedSample">複製</button></pre>
+      <p class="note">向量在回應的 <code>data[0].embedding</code>。<code>input</code> 也可以是字串陣列，一次轉多筆。</p>
+
+      <h3>逾時要設長一點</h3>
+      <p>模型第一次被呼叫要先載入顯示卡（十幾秒，大模型更久），長回答也可能要一兩分鐘。HTTP 用戶端預設的 30 秒或 100 秒逾時不夠，建議設成 5～10 分鐘，或改用串流。</p>
+
+      <h2>錯誤回應</h2>
+      <p>錯誤都是 JSON。閘道自己擋下的（401、429、403、502、503）是 <code>{"error":"說明文字"}</code>；模型端回的錯誤，<code>/api/*</code> 也是這個格式，<code>/v1/*</code> 則是 OpenAI 的格式 <code>{"error":{"message":"說明文字"}}</code>。</p>
+      <div class="table-wrap">
+        <table class="ep">
+          <tr><th>狀態碼</th><th>原因</th><th>處理方式</th></tr>
+          <tr><td>401</td><td>沒帶 Key 或 Key 不對</td><td>檢查 <code>Authorization</code> 標頭；用伺服器的區網位址連線時，即使在伺服器本機也要帶 Key。</td></tr>
+          <tr><td>429</td><td>同一個來源帶錯 Key 10 次，鎖定 15 分鐘</td><td>修正 Key 後等待解除；不要用程式重複重試錯的 Key。</td></tr>
+          <tr><td>403</td><td>從其他電腦呼叫模型管理功能</td><td>下載、刪除模型請在伺服器本機操作。</td></tr>
+          <tr><td>404</td><td>模型名稱不存在</td><td>用 <code>GET /v1/models</code> 確認名稱。</td></tr>
+          <tr><td>502</td><td>閘道連不到 Ollama</td><td>請伺服器管理者確認服務。</td></tr>
+          <tr><td>503</td><td>伺服器管理者暫停了 AI（遊戲模式）</td><td>等對方在伺服器本機的網頁按「▶ 啟動 AI」。排程類的程式建議遇到 503 就稍後再試。</td></tr>
+        </table>
+      </div>
+
+      <h2>其他注意事項</h2>
+      <ul>
+        <li>單一請求的內容上限是 100 MB（圖片請先縮小）。</li>
+        <li>每個模型一次只處理一個請求，多個程式同時呼叫同一個模型會排隊；同時用到不同模型時，顯示卡記憶體不夠會先卸載再載入，速度會慢很多。</li>
+        <li>一次對話（輸入加輸出）的上限是 16,384 tokens，超過的部分模型看不到；長文件請分段處理。</li>
+        <li>網頁前端可以直接從瀏覽器呼叫（伺服器允許跨來源請求），但 Key 會出現在網頁原始碼裡，只適合內部使用的頁面；對外的網站請由後端呼叫。</li>
+        <li>完整的範例程式在專案的 <a href="https://github.com/MruHuang/AiLocal/tree/main/samples" target="_blank" rel="noopener">samples</a>：C#（OpenAI SDK 串流、HttpClient）與原生 JavaScript 串流元件。</li>
+      </ul>
+
+      <div class="warn note">
+        <b>安全提醒：</b>區網位址走的是未加密的 HTTP，Key 與內容在同一個網路上看得到；在外面請透過 Tailscale 連線。Key 不要寫進會公開的程式碼或版本庫，放在環境變數或設定檔。Key 外流或程式停用時，請伺服器管理者從 <code>C:\AiLocal\gateway\appsettings.Production.json</code> 刪除該組 Key 並重新啟動服務。
+      </div>
+    </div>
+  </main>
+
+  <script type="module" src="api-guide.js"></script>
+</body>
+</html>

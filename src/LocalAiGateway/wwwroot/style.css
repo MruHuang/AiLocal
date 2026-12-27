@@ -299,6 +299,36 @@ progress { width: 100%; height: 10px; }
 .followup { margin-top: 12px; }
 .followup label { font-size: 13px; color: var(--muted); }
 
+/* 教學頁（VS Code 連線教學、API 串接說明） */
+.guide { max-width: 860px; padding: 8px 0 48px; line-height: 1.7; }
+.guide h1 { font-size: 24px; margin: 0 0 4px; }
+.guide h2 { font-size: 19px; margin: 32px 0 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.guide h3 { font-size: 15px; margin: 18px 0 4px; }
+.guide .lead { color: var(--muted); margin: 0 0 16px; }
+.guide a { color: var(--accent); }
+.guide .card label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; margin-bottom: 10px; }
+.guide .card input, .guide .card select { width: 100%; max-width: none; }
+.guide .note { font-size: 13px; color: var(--muted); }
+.guide .warn { border-left: 3px solid #d29922; padding: 6px 12px; background: var(--panel); border-radius: 0 6px 6px 0; }
+.guide .steps { padding-left: 22px; }
+.guide .steps li { margin: 6px 0; }
+.guide pre.cmd {
+  position: relative; background: var(--code-bg); color: #e6edf3; padding: 12px 70px 12px 12px;
+  border-radius: 8px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; margin: 8px 0;
+}
+.guide pre.cmd code, .guide code { font-family: Consolas, "Cascadia Code", monospace; font-size: 13px; }
+.guide :not(pre) > code { background: var(--user-bg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+.guide table { border-collapse: collapse; width: 100%; margin: 8px 0; }
+.guide th, .guide td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; }
+.guide th { background: var(--panel); }
+.guide .table-wrap { overflow-x: auto; }
+@media (min-width: 721px) { .guide table.ep td:first-child { white-space: nowrap; } }
+.guide .addr-list { margin: 4px 0 0; padding-left: 20px; }
+.guide .tabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0 0; }
+.guide .tabs .btn[aria-selected="true"] { background: var(--user-bg); border-color: var(--accent); color: var(--accent); }
+.guide .test-result { margin-top: 8px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.guide .test-result.ok { color: var(--accent); }
+
 /* 手機瀏覽器的網址列會伸縮：用動態高度，輸入框才不會被擋在畫面外 */
 @supports (height: 100dvh) { html, body { height: 100dvh; } }
 

@@ -13,29 +13,6 @@
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#171a21" media="(prefers-color-scheme: dark)">
   <link rel="stylesheet" href="style.css">
-  <style>
-    .guide { max-width: 860px; padding: 8px 0 48px; line-height: 1.7; }
-    .guide h1 { font-size: 24px; margin: 0 0 4px; }
-    .guide h2 { font-size: 19px; margin: 32px 0 8px; padding-top: 8px; border-top: 1px solid var(--border); }
-    .guide .lead { color: var(--muted); margin: 0 0 16px; }
-    .guide a { color: var(--accent); }
-    .guide .card label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; margin-bottom: 10px; }
-    .guide .card input { width: 100%; }
-    .guide .note { font-size: 13px; color: var(--muted); }
-    .guide .warn { border-left: 3px solid #d29922; padding: 6px 12px; background: var(--panel); border-radius: 0 6px 6px 0; }
-    .guide .steps { padding-left: 22px; }
-    .guide .steps li { margin: 6px 0; }
-    .guide pre.cmd {
-      position: relative; background: var(--code-bg); color: #e6edf3; padding: 12px 70px 12px 12px;
-      border-radius: 8px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; margin: 8px 0;
-    }
-    .guide pre.cmd code, .guide code { font-family: Consolas, "Cascadia Code", monospace; font-size: 13px; }
-    .guide :not(pre) > code { background: var(--user-bg); padding: 1px 5px; border-radius: 4px; }
-    .guide table { border-collapse: collapse; width: 100%; margin: 8px 0; }
-    .guide th, .guide td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; }
-    .guide th { background: var(--panel); }
-    .guide .addr-list { margin: 4px 0 0; padding-left: 20px; }
-  </style>
 </head>
 <body>
   <nav class="app-nav" aria-label="功能">
@@ -47,7 +24,7 @@
   <main class="page">
     <div class="guide">
       <h1>VS Code 連線教學</h1>
-      <p class="lead">讓其他電腦的 VS Code 透過 Continue 擴充使用這台伺服器的模型：側欄對話、選取程式碼修改、打字自動補完。</p>
+      <p class="lead">讓其他電腦的 VS Code 透過 Continue 擴充使用這台伺服器的模型：側欄對話、選取程式碼修改、打字自動補完。要讓自己寫的程式呼叫模型，請看 <a href="api-guide.html">API 串接說明</a>。</p>
 
       <h2>事前準備</h2>
       <ul>

@@ -433,6 +433,7 @@ Write-Host "API Key：      $apiKey" -ForegroundColor Yellow
 Write-Host "API Key 也存在 $InstallDir\API_KEY.txt"
 Write-Host "OpenAI 相容端點：http://<主機>:$Port/v1   Ollama 原生端點：http://<主機>:$Port/api"
 Write-Host "其他電腦的 VS Code：開啟 http://<主機>:$Port/guide.html 照著做（或執行 scripts\setup-vscode.cmd）"
+Write-Host "其他程式串接 API：開啟 http://<主機>:$Port/api-guide.html（位址、Key、各語言範例）"
 Write-Host '==========================================' -ForegroundColor Green
 }
 finally {
