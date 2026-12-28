@@ -148,5 +148,6 @@ Invoke-RestMethod http://localhost:8686/gateway/models | select name, sizeGB
 5. 其他電腦重新執行教學頁的一行指令，讓 Continue 改用新模型（程式碼索引換成 qwen3-embedding:0.6b 後會重建索引）。
 6. 舊模型：`qwen2.5-coder:14b`、`qwen3:14b` 已在 2026-12-27 移除。`deepseek-r1:14b` 使用者決定先保留，不要主動建議刪除。`nomic-embed-text` 等其他電腦都重新執行教學頁指令（第 5 項）之後再問使用者要不要移除。
 7. 專案開發模式（2026-12-28 加入）：
+   - 2026-12-28 伺服器實測（用 `install.ps1` 裡同一段程式建立，還沒重跑 `install.cmd`）：`qwen3.5:9b-agent` 64K 整個放進顯示卡（`/api/ps` 顯示 6.4 GB 全在 VRAM），約 76 tok/s；`qwen3.6:35b-a3b-agent` 32K 約四成在顯示卡（22.7 GB 中 9.2 GB），約 65 tok/s，載入約 25 秒，兩個不會同時留在記憶體。`setup-vscode.ps1` 對 :8686 產生的兩份設定正確；`new-project.ps1` 的 html、console 類型可建立（console 的測試通過），這台沒有 Node.js 所以 node 類型會停在提示訊息。還沒做的是在 VS Code 裡實際用「專案開發」模式跑一個專案。
    - 伺服器：`git pull` 後由使用者重跑 `install.cmd`，確認 `install.log` 有建立 `qwen3.6:35b-a3b-agent`、`qwen3.5:9b-agent`，記下 9b 是 64K 還是 32K（qwen3.6:35b-a3b 沒裝的話先 `ollama pull`）；用 `ollama ps` 看兩個版本的 GPU 比例與速度。
    - 用戶端：重跑教學頁的一行指令（現在也會寫入 VS Code 內建 Agent 的模型），再執行 `new-project.cmd`（需要本專案的檔案），用「專案開發」模式跑一個小專案，看需求訪談、規格、任務拆分與逐項實作的品質；必要時調整 `new-project.ps1` 裡的提示詞。
