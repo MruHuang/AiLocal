@@ -8,9 +8,10 @@
 - 影片來源：雲端、自己的電腦、外接硬碟都有可能。
 - 程式碼來源：GitHub、公司內部 Git、自己電腦上的資料夾，全部都要支援。
 - 分工：
-  - 寫新專案主要還是用 Claude Code。
-  - 本地 AI 負責兩類工作：資料不能外流的，以及量大、可以慢慢跑的（影片分析、專案分析）。
+  - 開新專案用「專案開發模式」（本地模型在 VS Code 依需求 → 規格 → 任務逐項實作）；本地模型做不來的任務改用 Claude Code。
+  - 本地 AI 另外負責兩類工作：資料不能外流的，以及量大、可以慢慢跑的（影片分析、專案分析）。
   - 自動補完也用本地 AI。
+- 專案類型以 C#（主控台、Windows 服務、Windows 小工具）和 Node.js 為主，也會有不用伺服器的原生 HTML 工具。
 
 ## 伺服器硬體
 
@@ -72,21 +73,21 @@
 ## 階段 1：開發工具
 
 1. **升級到 .NET 10。** .NET 8 已在 2026-11-10 停止支援，要在加入大量新程式之前先升級。範圍包括 csproj、`install.ps1` 的 SDK 下載和 CI。
-2. **VS Code 改用內建 Agent。** VS Code 1.122 以上可用，不必登入 GitHub。
-   - 由 `setup-vscode.ps1` 產生 `chatLanguageModels.json` 的 Custom Endpoint 設定：
-     - `vendor` 設為 `customendpoint`，`apiType` 設為 `chat-completions`。
-     - 網址指到閘道的 `/v1/chat/completions`。
-     - 依模型能力填 `toolCalling`、`vision`、`maxInputTokens`。
-     - API Key 寫成 `${input:...}`，第一次使用時再輸入。
-   - 設定檔的位置和欄位，實作時要對照官方文件確認：https://code.visualstudio.com/docs/agent-customization/model-providers
+2. **VS Code 改用內建 Agent。（已完成 2026-12-24）** VS Code 1.122 以上可用，不必登入 GitHub。
+   - `setup-vscode.ps1` 在 `%APPDATA%\Code\User\chatLanguageModels.json`（有 Insiders 也一起寫）加入「AiLocal」群組：
+     - `vendor` 是 `customendpoint`，`apiType` 是 `chat-completions`，網址是閘道的 `/v1/chat/completions`。
+     - 依伺服器 `/api/show` 的 capabilities 填 `toolCalling`、`vision`、`thinking`；`contextWindow` 用模型實際的 num_ctx。
+     - API Key 直接寫入；檔案裡其他群組保留，舊檔先備份；檔案有註解（不是標準 JSON）時不修改，提示改用「Chat: Manage Language Models」手動加入。
+   - 欄位是對照 VS Code 1.151 內建 Copilot 擴充的設定結構確認的；官方說明：https://code.visualstudio.com/docs/agent-customization/model-providers
    - VS Code 內建功能不能用本地模型做自動補完，所以 Continue 只保留自動補完。
-3. **建立 Agent 專用的模型版本。**
+   - 待追蹤：VS Code 的 Agent 執行架構有改版計畫（Local harness 預計 2027-02 移除），VS Code 大版本更新後要確認 Custom Endpoint 模型和自訂 Agent 還能用。
+3. **建立 Agent 專用的模型版本。（已完成 2026-12-24）**
    - 做法：用 Modelfile 建立，內容是 `FROM` 原模型加上 `PARAMETER num_ctx`。新版本和原模型共用檔案，不會多佔硬碟。
    - 原因：OpenAI 和 Anthropic 相容的 API 無法從用戶端指定上下文長度，只能這樣在伺服器端設定。
-   - 上下文長度：
-     - qwen3.5:9b 設 65536。用 `ollama ps` 確認仍是 100% GPU；如果不是，降到 32768。
-     - qwen3.6:35b-a3b 設 32768。
-   - 在 `models.json` 加上 `variants`（名稱、來源模型、num_ctx），由安裝程式自動建立。建立動作必須在伺服器本機執行，因為閘道會擋掉從遠端呼叫的 `/api/create`。
+   - `models.json` 的 `agentVariants`，由安裝程式在伺服器本機建立（閘道會擋掉從遠端呼叫的 `/api/create`），每次安裝都重建：
+     - `qwen3.6:35b-a3b-agent`：32768。
+     - `qwen3.5:9b-agent`：65536；載入後看 `/api/ps`，沒有整個放進顯示卡就改成 `fallbackNumCtx` 的 32768。
+   - 待實機確認：兩個版本在伺服器（RTX 4070 SUPER 12GB）上的實際速度與 `ollama ps` 的 GPU 比例。
 4. **Claude Code 接本地模型（選用）。**
    - Ollama 支援 Anthropic Messages API，閘道也已經會轉送 `/v1/messages`。
    - 提供一個啟動腳本，只在當下的視窗設定 `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN`、`ANTHROPIC_MODEL`。不要寫進 `~/.claude/settings.json`，否則平常用的 Claude Code 也會被改接到本地模型。
@@ -96,6 +97,52 @@
 
 - 在 VS Code 的 Agent 模式用 qwen3.6:35b-a3b，能讀檔、改檔、執行終端機指令，完成一個小任務。
 - 自動補完照常運作。
+
+## 專案開發模式
+
+使用者要求「專門開發完整專案的模式」，兩種都要：先做 VS Code 版，再做伺服器背景版。流程相同：需求訪談 → 規格 → 任務清單 → 逐項實作（每項都建置和測試）。計畫寫在專案的 `docs/`，中斷後可以接續。
+
+### VS Code 版（已完成 2026-12-24）
+
+- `scripts/new-project.ps1`（`new-project.cmd`）在使用者的電腦建立專案：
+
+  | 類型 | 內容 |
+  |---|---|
+  | `console` | 方案、主控台專案、xUnit 測試 |
+  | `service` | Worker 專案加 `AddWindowsService`（套件版本跟範本的 Hosting 一致）、xUnit 測試 |
+  | `winforms` | WinForms、`<名稱>.Core` 類別庫（邏輯放這裡才好測）、xUnit 測試 |
+  | `node` | ES module、`node --test`，沒有相依套件 |
+  | `html` | 傳統 `<script>`（`file://` 不能用 ES module）、`js/core.js` 只露出 `AppCore`、`node --test` |
+
+- 每個專案都會產生：
+  - `AGENTS.md`：建置與測試指令、專案結構、開發流程、依類型的慣例。
+  - `CLAUDE.md`：引用 `@AGENTS.md`，Claude Code 和 VS Code 規則一致。
+  - `docs/需求.md`、`docs/規格.md`、`docs/任務.md`：用「狀態：待訪談／已確認」標記進度。
+  - `.github/agents/project-dev.agent.md`：VS Code 的自訂 Agent「專案開發」。
+  - `.vscode/settings.json`：`chat.useAgentsMdFile`。
+  - 有設定 git 的 `user.name`、`user.email` 時，自動建立第一個 commit。
+- `-AiFilesOnly` 只替既有專案加上 AI 檔案（依 csproj、package.json、index.html 判斷類型），已存在的檔案不覆蓋。
+- 已在 Windows PowerShell 5.1 測過五種類型：建置 0 警告、測試通過、HTML 從 `file://` 開啟正常。
+
+待實機確認：
+
+- 用 qwen3.6:35b-a3b-agent 實際跑一個小專案，看需求訪談、規格、任務拆分的品質，以及每項任務能不能自己建置測試通過；必要時調整 `project-dev.agent.md` 和 `AGENTS.md` 的提示詞。
+
+### 伺服器背景版（階段 2 完成後）
+
+在網頁描述需求，伺服器自己寫程式、建置、修錯，可以整晚跑；完成後下載 zip 或推到 Git。手機也能看進度。
+
+- 依賴階段 2 的背景工作佇列、SQLite、Git 來源連接。
+- 流程和 VS Code 版相同，也使用同一套 `AGENTS.md` 和 `docs/` 檔案，兩邊可以互相接手。
+- 需求訪談和規格確認在網頁上一問一答；確認後才開始背景實作。
+- 每項任務：模型以工具呼叫讀檔、改檔、執行建置與測試 → 通過就 commit → 下一項。同一個問題失敗 3 次就停下來等使用者。
+- 安全：
+  - 建置與測試在獨立的低權限 Windows 帳號、獨立資料夾執行，限制時間與磁碟用量。
+  - 只允許 `AGENTS.md` 列出的建置與測試指令，不能任意執行指令。
+  - 推到 Git 只推到新分支，不直接推 main。
+- 伺服器需要 .NET SDK（閘道已經在用）和 Node.js 可攜版（安裝程式新增）。
+- 顯示卡一次只放得下一個中型模型，背景開發要避開有人在用對話的時段，或和影片分析輪流。
+- 網頁：新增「專案開發」頁，顯示任務清單、每項的 diff 和建置結果，可以暫停、繼續、退回上一項。
 
 ## 階段 2：共用基礎（影片和專案分析都會用到）
 
@@ -216,6 +263,12 @@
 
 ## 階段 5：對外整合
 
+已先完成的部分（2026-12-27～28，在伺服器上開發）：
+
+- `api-guide.html`：給其他程式看的串接說明，各語言範例與測試連線。
+- 統計分析 API `POST /gateway/stats/analyze`。
+- `scripts/add-api-keys.cmd`：一次新增幾組 Key（每把 Key 還不能設名稱與權限，見下面第 2 項）。
+
 1. **MCP 伺服器**
    - 路徑 `/mcp`，使用 Streamable HTTP，以官方 C# SDK 實作。
    - 提供的工具：素材搜尋、建立旅遊剪輯、專案問答、統計分析、查詢工作進度。
@@ -226,7 +279,7 @@
    - 相容現有的字串陣列寫法。
    - 網頁上可以管理，僅限本機或有 admin 權限的 Key。
 3. **使用紀錄**：每次請求記錄金鑰名稱、模型、token 數和耗時。token 數取自 Ollama 回應裡的 `prompt_eval_count` 和 `eval_count`。
-4. **API 文件**：提供 OpenAPI／Swagger 頁面，列出閘道自己的 API。
+4. **API 文件**：提供 OpenAPI／Swagger 頁面，列出閘道自己的 API（給人看的說明已有 `api-guide.html`）。
 5. **Anthropic 相容的 `/v1/messages`**：實際測試，並加上 C# 和 JS 範例。
 6. **語音轉文字 API**：放寬 `/v1/audio/transcriptions` 的上傳上限（閘道目前是 100MB）。
 7. **.NET 範例**改用 Microsoft.Extensions.AI（`IChatClient`）。
@@ -237,3 +290,4 @@
 - 伺服器硬碟和外接硬碟的容量，以及伺服器和用戶端的上傳頻寬。
 - 伺服器連不連得到公司內部的 Git。
 - VPN 要用 Tailscale，還是自架 WireGuard。
+- 專案開發模式用本地模型的實際品質（見「專案開發模式」的待實機確認）。

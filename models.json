@@ -11,6 +11,11 @@
     { "name": "gpt-oss:20b",             "role": "reasoning",    "enabled": true,  "minRamGB": 24, "sizeGB": 14.0, "use": "OpenAI 開源模型，推理能力強（中文較弱，部分放系統記憶體）" },
     { "name": "ornith-1.5:9b",           "role": "coder",        "enabled": false, "minRamGB": 16, "sizeGB": 6.6,  "use": "選用：DeepReinforce 以 Qwen3.5-9B 微調的程式模型，官方數據寫程式比主力強；授權未標示，商用前請先確認" }
   ],
+  "_agentVariants說明": "Agent 專用版本：同一個模型檔，只把上下文（num_ctx）開大，給 VS Code Agent 與專案開發模式使用（OpenAI 相容 API 無法由用戶端指定上下文）。安裝程式會在原模型已安裝時自動建立；有 fallbackNumCtx 的會檢查是否整個放進顯示卡，放不下就改用較小的上下文",
+  "agentVariants": [
+    { "name": "qwen3.6:35b-a3b-agent", "from": "qwen3.6:35b-a3b", "numCtx": 32768,                           "use": "專案開發首選：品質最高（約一半放系統記憶體，速度中等），上下文 32K" },
+    { "name": "qwen3.5:9b-agent",      "from": "qwen3.5:9b",      "numCtx": 65536, "fallbackNumCtx": 32768, "use": "專案開發快速版：整個放進顯示卡，上下文 64K（放不下時 32K）" }
+  ],
   "retired": [
     { "name": "qwen2.5-coder:14b", "replacedBy": "qwen3.5:9b" },
     { "name": "qwen3-coder:30b",   "replacedBy": "qwen3.6:35b-a3b" },

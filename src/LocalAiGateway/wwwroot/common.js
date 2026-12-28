@@ -287,8 +287,10 @@ export function pickModel(models, catalog, saved, roles, filter) {
   return names[0];
 }
 
-/** 下拉選單的模型名稱：附上角色。 */
+/** 下拉選單的模型名稱：附上角色；Agent 專用版本（models.json 的 agentVariants）標成專案開發用。 */
 export function modelLabel(catalog, name) {
+  var isVariant = (catalog.agentVariants || []).some(function (v) { return v.name === name || v.name + ':latest' === name; });
+  if (isVariant) return name + '（專案開發用，上下文較大）';
   var role = roleOf(catalog, name);
   return ROLE_LABELS[role] ? name + '（' + ROLE_LABELS[role] + '）' : name;
 }

@@ -7,14 +7,16 @@
 - 網頁聊天介面：串流回覆、程式碼標色、附加檔案與截圖（模型看得懂圖片）、思考模式切換、對話紀錄
 - **聯網搜尋**：模型可以自己上網搜尋、讀取網頁後再回答（由伺服器抓取，不需第三方 API）
 - **服務開關（遊戲模式）**：一鍵暫停 AI、完全釋放顯示卡，玩遊戲後再一鍵恢復
+- **專家角色**：.NET / C# 專家、網頁前端（HTML / JS / CSS）專家、SQL / 資料庫專家、統計分析師、一般中文助理，也可以自訂
 - **旅遊剪輯**：上傳旅遊影片與照片，AI 看畫面、挑片段、排順序、寫字幕，輸出 YouTube / Shorts / Reels 影片
 - **統計分析**：上傳 CSV / Excel 或貼上表格，程式精確計算年增率、趨勢、季節性、異常值與相關係數，再由 AI 撰寫分析報告
-- VS Code 側欄對話 + 自動補完（Continue 擴充）
+- **專案開發模式**：一個指令建立 C# 主控台／Windows 服務／Windows 小工具、Node.js、原生 HTML 專案，AI 在 VS Code 依「需求 → 規格 → 任務清單 → 逐項實作」帶你完成整個專案
+- VS Code 內建 Agent（讀檔、改檔、執行指令）＋ 打字自動補完（Continue 擴充）
 - OpenAI 相容 API，C# / JS 程式可直接呼叫
 - API Key 驗證，可從區網或外網連線
 
 ```
-VS Code (Continue) ──────────────┐
+VS Code（Agent／Continue）───────┐
 網頁（對話／旅遊剪輯／統計分析）─┼─> AiLocal 閘道 :8686 ──> Ollama 127.0.0.1:11434 ──> 模型 (GPU)
 你的 .NET / JS 程式 ─────────────┘   (API Key、CORS、紀錄)  (只限本機，不對外)
                                      └─> FFmpeg（旅遊剪輯轉檔，可用 NVIDIA 硬體編碼）
@@ -32,11 +34,12 @@ VS Code (Continue) ──────────────┐
 |---|---|
 | Ollama | 下載免安裝版到 `C:\AiLocal\ollama`，設定開機自動啟動（不需登入）；版本低於 `models.json` 要求的 0.30.5 時自動更新 |
 | 模型 | 依 `models.json` 下載，並依系統記憶體大小自動略過跑不動的模型 |
+| 專案開發版本 | 建立上下文較大的 Agent 專用版本：`qwen3.6:35b-a3b-agent`（32K）、`qwen3.5:9b-agent`（64K，顯示卡放不下時改 32K）。不另外佔硬碟空間 |
 | FFmpeg | 下載 FFmpeg 最新穩定版（目前 9.1，GitHub FFmpeg-Builds 的 GPL 版）到 `C:\AiLocal\ffmpeg`，並以官方 SHA256 校驗 |
 | 閘道 | 自動下載 .NET 8 SDK（只放在 `C:\AiLocal`）並建置，註冊為 Windows 服務 `LocalAiGateway` |
 | 安全 | 產生隨機 API Key，存放於 `C:\AiLocal\API_KEY.txt` |
 | 防火牆 | 只開放 TCP 8686 |
-| VS Code | 安裝 Continue 擴充並寫入設定（原設定會先備份成 `config.yaml.bak-日期`） |
+| VS Code | 把模型加進 VS Code 內建 Agent 的模型選單，並安裝 Continue 擴充做自動補完（原設定會先備份） |
 
 預設模型全部下載約 **53 GB**，第一次安裝依網速需要 30 分鐘到數小時。中途中斷的話，重新執行 `install.cmd` 即可接續，已下載的模型不會重新下載。
 
@@ -80,6 +83,7 @@ VS Code (Continue) ──────────────┐
 - **思考模式**：qwen3.5、qwen3.6、gpt-oss 可以先思考再回答，網頁上方的「思考」勾選可切換（預設關閉，回答較快）。
 - **自動補完**維持 qwen2.5-coder:1.5b-base：Ollama 上較新的模型都不支援 VS Code 補完需要的 FIM 格式。
 - **專案索引**改用 qwen3-embedding:0.6b 後，Continue 會重建索引，第一次使用 `@codebase` 會比較慢。
+- **專案開發版本**（`-agent` 結尾）：和原模型是同一個檔案，只把上下文從 16K 開大，讓 Agent 能一次讀進多個檔案。清單在 `models.json` 的 `agentVariants`。
 
 舊模型的替代對照（從舊版更新時參考）：
 
@@ -134,26 +138,64 @@ VS Code (Continue) ──────────────┐
 > 資料只在你的瀏覽器與伺服器之間傳送。讀取 Excel 的元件第一次使用時會從 cdn.sheetjs.com 下載；沒有網路時請在 Excel 另存成 CSV 再上傳。
 
 ### 4. VS Code
-在伺服器本機已自動設定完成。其他電腦請開啟網頁介面左側的 **📖 VS Code 連線教學**（`http://<伺服器IP>:8686/guide.html`），輸入 API Key 後複製一行 PowerShell 指令執行即可，不需要下載本專案；或雙擊 `scripts\setup-vscode.cmd`，輸入伺服器位址與 API Key。
+伺服器本機在安裝時已自動設定。其他電腦請開啟網頁介面左側的 **📖 VS Code 連線教學**（`http://<伺服器IP>:8686/guide.html`），輸入 API Key 後複製一行 PowerShell 指令執行即可，不需要下載本專案；或雙擊 `scripts\setup-vscode.cmd`，輸入伺服器位址與 API Key。完成後重新開啟 VS Code；伺服器新增模型後，再執行一次就會更新。
+
+**內建 Agent（VS Code 1.122 以上）**：讓 AI 直接操作專案。
+- 用「檔案 → 開啟資料夾」開啟整個專案，AI 才看得到其他檔案。
+- 開啟聊天視窗（`Ctrl+Alt+I`），下方的模型選單會出現 **AiLocal** 群組。
+- 模式選 **Agent** 時，AI 會自己讀檔、搜尋、修改程式、執行終端機指令；改檔和執行指令前會先問你。
+- Agent 建議選「… 專案開發」的模型，上下文較大，能一次讀進比較多檔案。一般問答選 qwen3.5:9b 就好。
+- 本地模型比雲端大模型小很多，適合範圍明確的工作，例如「改這個函式」「幫這個類別補測試」「這個錯誤是什麼原因」；一次交代一件事，效果最好。
+
+**Continue（打字自動補完、側欄對話）**：
 
 | 操作 | 功能 |
 |---|---|
-| 左側欄 Continue 圖示 | 開啟對話視窗，上方下拉選單可切換模型 |
-| 選取程式碼後按 `Ctrl+L` | 把程式碼帶入對話詢問 |
-| 選取程式碼後按 `Ctrl+I` | 直接要求 AI 修改這段程式 |
 | 打字時 | 自動補完建議，按 `Tab` 接受 |
+| 左側欄 Continue 圖示 | 開啟 Continue 對話視窗，上方下拉選單可切換模型 |
+| 選取程式碼後按 `Ctrl+L` | 把程式碼帶入 Continue 對話詢問 |
 | 對話中輸入 `@codebase` | 詢問整個專案的程式碼 |
 
-> Continue 官方已停止開發（最後版本 2.0.0），目前仍可正常使用。設定檔在 `%USERPROFILE%\.continue\config.yaml`，重新執行 `setup-vscode.cmd` 會依伺服器上實際安裝的模型重寫（舊檔會備份）。
+> Continue 官方已停止開發（最後版本 2.0.0），目前仍可正常使用；VS Code 內建功能不支援用本地模型做打字補完，所以補完繼續用 Continue。
+> 設定檔：內建 Agent 是 `%APPDATA%\Code\User\chatLanguageModels.json`（只改 AiLocal 群組，其他設定保留），Continue 是 `%USERPROFILE%\.continue\config.yaml`。重新執行 `setup-vscode.cmd` 會依伺服器上實際安裝的模型重寫，舊檔會先備份。
 
-### 5. 程式呼叫（OpenAI 相容）
+### 5. 專案開發模式
+從零做一個完整的小型專案：AI 先問需求、寫規格、拆成小任務，再一項一項實作，每做完一項就建置和測試。計畫都寫在專案的 `docs/` 裡，隔天或換一台電腦都能接著做。
+
+1. 在要寫程式的電腦執行過「VS Code 連線教學」的指令或 `scripts\setup-vscode.cmd`（只需要一次）。
+2. 雙擊 `scripts\new-project.cmd`，選類型、輸入專案名稱與位置（預設 `%USERPROFILE%\source\repos`）：
+
+   | 類型 | 建立的內容 | 需要 |
+   |---|---|---|
+   | C# 主控台程式 | 方案、主控台專案、xUnit 測試專案 | .NET SDK 8 以上 |
+   | C# Windows 服務 | Worker 專案（已加上 Windows 服務支援，也能直接用主控台執行）、測試專案 | .NET SDK 8 以上 |
+   | C# Windows 小工具 | WinForms 視窗程式、放邏輯的類別庫（方便測試）、測試專案 | .NET SDK 8 以上 |
+   | Node.js 工具 | 命令列程式、`node --test` 測試，不用安裝任何套件 | Node.js 20 以上 |
+   | 原生 HTML 工具 | 直接開啟 `index.html` 就能用（不用伺服器）、邏輯與畫面分開、`node --test` 測試 | 測試需要 Node.js 20 以上 |
+
+3. 用 VS Code 開啟專案資料夾，聊天視窗的模式選 **專案開發**，模型選「qwen3.6:35b-a3b 專案開發」（品質最高）或「qwen3.5:9b 專案開發」（較快）。
+4. 輸入「開始」。AI 會依 `docs/` 的進度決定下一步：
+
+   | 階段 | AI 做的事 | 你要做的事 |
+   |---|---|---|
+   | 需求訪談 | 一次問最多 5 個問題，整理成 `docs/需求.md` | 回答問題，確認需求 |
+   | 撰寫規格 | 寫架構、檔案分工、資料格式、測試方式到 `docs/規格.md` | 確認規格 |
+   | 拆任務 | 拆成 5～20 個小任務寫進 `docs/任務.md` | 看一下順序 |
+   | 逐項實作 | 做一項、建置測試、打勾，然後停下來回報 | 看結果，說「繼續」 |
+
+- 專案裡的 `AGENTS.md` 寫了建置與測試指令、開發流程和程式慣例，VS Code Agent 和 Claude Code（專案的 `CLAUDE.md` 會引用它）都會照著做。可以依自己的習慣修改。
+- 既有專案也能用：`scripts\new-project.ps1 -AiFilesOnly -Path <專案資料夾>`，只加上 AI 開發用的檔案，不動原本的程式。
+- 有安裝 git 而且設定過 `user.name`、`user.email` 時，會自動建立第一個 commit；之後建議每完成一項任務就 commit 一次，AI 改壞了可以退回。
+- 本地模型遇到比較難的任務可能卡住（同一個問題修 3 次不成功會停下來說明）。這時可以把任務拆得更小，或改用 Claude Code 處理那一項，再切回本地模型繼續。
+
+### 6. 程式呼叫（OpenAI 相容）
 完整說明在網頁介面左側的 **🔌 API 串接說明**（`http://<伺服器IP>:8686/api-guide.html`）：填入位址、Key、選模型後，會產生可以直接複製的 curl、PowerShell、C#、Python、JavaScript 範例，並可以當場測試連線；另外列出所有端點、常用做法（串流、關閉思考、傳圖片、轉向量）與錯誤碼。重點如下：
 
 - Base URL：`http://<伺服器>:8686/v1`（OpenAI 相容）；Ollama 原生介面是 `http://<伺服器>:8686/api`
 - API Key：`C:\AiLocal\API_KEY.txt` 的內容，放在標頭 `Authorization: Bearer <Key>`（也接受 `x-api-key`）；程式與伺服器在同一台電腦、用 `localhost` 連線時不需要 Key
 - 要給不同程式或不同人各自的 Key：按兩下 `scripts\add-api-keys.cmd`（預設新增 3 組，原有的保留；會重新啟動閘道，新的 Key 只顯示在視窗裡）。
 - 逾時請設 5～10 分鐘（模型第一次載入要十幾秒，長回答更久）；伺服器暫停 AI 時會回 503
-- 每個模型一次處理一個請求，上下文上限 16,384 tokens
+- 每個模型一次處理一個請求，上下文上限 16,384 tokens（`-agent` 結尾的專案開發版本是 32K～64K）
 - 範例：[samples/csharp](samples/csharp)（OpenAI SDK 與 HttpClient 兩種寫法）、[samples/js](samples/js)（原生 fetch 串流）
 
 ```bash
@@ -176,7 +218,7 @@ curl http://localhost:8686/gateway/stats/analyze -H "Authorization: Bearer <API_
 
 欄位說明與各語言範例在「API 串接說明」頁面的「統計分析模式」一節。
 
-### 6. 安裝成 App（手機、平板與桌面）
+### 7. 安裝成 App（手機、平板與桌面）
 網頁可以安裝成 App：有自己的圖示與視窗、不顯示網址列，手機上左側的對話清單會改成可收合的抽屜。按右上角的 **📲 安裝 App**，瀏覽器支援時會直接跳出安裝視窗，否則會顯示該瀏覽器的操作步驟：
 
 | 裝置 | 做法 |
@@ -210,6 +252,9 @@ curl http://localhost:8686/gateway/stats/analyze -H "Authorization: Bearer <API_
 | 網頁打不開 | `Get-Service LocalAiGateway` 確認服務是否為 Running；閘道紀錄在 `C:\AiLocal\gateway\logs` |
 | 回應「無法連線到 Ollama」 | 查看 `C:\AiLocal\ollama.log`；在「工作排程器」確認 `AiLocal-Ollama` 正在執行 |
 | 回答很慢 | 執行 `ollama ps` 查看 GPU 使用比例。低於 100% 表示模型太大，部分在系統記憶體跑 |
+| VS Code 模型選單沒有 AiLocal | 確認 VS Code 是 1.122 以上，重新執行 `setup-vscode.cmd` 後重開 VS Code；畫面提示 `chatLanguageModels.json` 不是標準 JSON 時，改用「Chat: Manage Language Models」手動加入 Custom Endpoint |
+| 沒有「專案開發」模式或「… 專案開發」模型 | 模式：用 VS Code 開啟的是專案資料夾（裡面要有 `.github/agents/project-dev.agent.md`）。模型：在伺服器重新執行 `install.cmd` 建立 `-agent` 版本，再執行一次 `setup-vscode.cmd` |
+| Agent 只回文字、不動手改檔 | 模式要選 Agent 或專案開發（不是 Ask）；模型要選 AiLocal 群組裡的（都支援工具呼叫）；還是不動手就換「… 專案開發」模型，並把要改的檔案和內容講具體 |
 | 旅遊剪輯顯示找不到 FFmpeg | 執行 `.\install.ps1 -SkipModels -UpdateFfmpeg`，或在設定檔的 `Travel.FfmpegPath` 指定 ffmpeg.exe |
 | 輸出影片很慢 | 左下角顯示「編碼：CPU」時，把 NVIDIA 驅動更新到 610 版以上即可改用硬體編碼 |
 | 「AI 看畫面」失敗 | 看畫面的模型要支援圖片（選單中有 🖼 標示的模型） |

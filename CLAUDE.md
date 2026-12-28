@@ -9,9 +9,10 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 - **Ollama** 免安裝版：`C:\AiLocal\ollama`，排程 `AiLocal-Ollama`，只聽 `127.0.0.1:11434`；參數在 `start-ollama.cmd`（上下文 16384、KV q8_0、最多同時載入 3 個模型）。
 - **閘道** `src/LocalAiGateway`（.NET 8，Windows 服務 `LocalAiGateway`，`:8686`）：API Key 驗證（本機可免 Key）、錯誤次數鎖定、CORS、轉送 `/v1/*` 與 `/api/*` 到 Ollama、提供網頁、聯網搜尋、服務開關。
 - **網頁** `wwwroot`：對話 `index.html`、旅遊剪輯 `travel.html`、統計分析 `stats.html`、VS Code 連線教學 `guide.html`、API 串接說明 `api-guide.html`；可以安裝成 App（`manifest.webmanifest`）。
-- **安裝** `install.ps1`（`install.cmd` 以系統管理員執行）、`uninstall.ps1`、`scripts/setup-vscode.ps1`（產生 Continue 擴充設定；閘道也在 `/setup-vscode.ps1` 提供下載）。
+- **安裝** `install.ps1`（`install.cmd` 以系統管理員執行）、`uninstall.ps1`、`scripts/setup-vscode.ps1`（VS Code 內建 Agent 的模型設定 `chatLanguageModels.json`，以及做自動補完的 Continue 設定；閘道也在 `/setup-vscode.ps1` 提供下載）。
 - **新增 API Key** `scripts/add-api-keys.cmd`（呼叫 `add-api-keys.ps1`，需要系統管理員）：在設定檔的 `Gateway.ApiKeys` 後面加幾組（預設 3，`-Count` 可改），保留原有的並重新啟動閘道；新的 Key 只顯示在視窗裡。Claude 讀不到設定檔，要使用者自己執行。
-- **模型目錄** `models.json`：`role`（main、autocomplete、embed、coder-max、general、reasoning、coder）決定網頁、旅遊剪輯、統計分析與 VS Code 的預設模型；`minRamGB` 讓安裝程式略過記憶體不夠的模型；`retired` 是被取代的舊模型（只提示 `ollama rm`，不自動刪）；Ollama 低於 `minOllamaVersion` 時安裝程式會自動更新。
+- **專案開發模式** `scripts/new-project.ps1`：在使用者的電腦建立專案骨架與 AI 開發檔案（`AGENTS.md`、`docs/需求｜規格｜任務.md`、VS Code 自訂 Agent「專案開發」），類型 console、service、winforms、node、html。
+- **模型目錄** `models.json`：`role`（main、autocomplete、embed、coder-max、general、reasoning、coder）決定網頁、旅遊剪輯、統計分析與 VS Code 的預設模型；`minRamGB` 讓安裝程式略過記憶體不夠的模型；`retired` 是被取代的舊模型（只提示 `ollama rm`，不自動刪）；`agentVariants` 是安裝時用 Modelfile 建立的大上下文版本（`-agent`，給 VS Code Agent 與專案開發）；Ollama 低於 `minOllamaVersion` 時安裝程式會自動更新。
 
 ## 主要檔案
 
@@ -28,7 +29,9 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 | `wwwroot/stats-core.js` | 統計引擎（純函式、無 DOM）：表格解析、統計、自動摘要、給 AI 的提示 |
 | `wwwroot/stats-api.js`、`StatsEndpoints.cs` | API 的統計分析模式 `POST /gateway/stats/analyze`：閘道用 Jint 在伺服器端執行 `stats-api.js`（它呼叫 `stats-core.js`），再請模型寫報告 |
 | `tests/stats-core.test.mjs`、`tests/stats-api.test.mjs` | 統計引擎與統計 API 的單元測試（不需套件） |
-| `docs/ROADMAP.md` | 接下來的功能規劃與順序（階段 0～5）、伺服器硬體與模型分工 |
+| `scripts/setup-vscode.ps1` | 依伺服器 `/api/show` 的 capabilities 與 num_ctx 寫入 VS Code Custom Endpoint（AiLocal 群組）與 Continue 設定 |
+| `scripts/new-project.ps1` | 專案開發模式的專案產生器；`AGENTS.md` 與 `project-dev.agent.md` 的提示詞在這個檔案裡 |
+| `docs/ROADMAP.md` | 接下來的功能規劃與順序（階段 0～5、專案開發模式）、伺服器硬體與模型分工 |
 
 ## 開發慣例
 
@@ -130,8 +133,9 @@ Invoke-RestMethod http://localhost:8686/gateway/models | select name, sizeGB
 - 旅遊剪輯與統計分析兩個頁面；對話頁支援圖片與截圖、思考模式切換、統計分析師角色、每則回答的「複製」。
 - 安裝程式：FFmpeg 下載與 SHA256 驗證、Ollama 版本檢查、設定檔合併（保留所有 Key）；以實際安裝的記憶體容量（`Win32_PhysicalMemory`）判斷要裝哪些模型；解除安裝預設保留旅遊專案（加 `-RemoveTravel` 才刪）。
 - 2026-12-24 把伺服器上開發的功能（聯網搜尋、服務開關、VS Code 連線教學、沒帶 Key 不計入鎖定、回應補 `charset=utf-8`）與 GitHub 上的新版（新模型、旅遊剪輯、統計分析、`common.js` 模組化）合併：對話頁改用原生 `/api/chat` 後，聯網搜尋改寫成原生工具呼叫格式；教學頁改依模型目錄產生設定。
+- 2026-12-28 專案開發模式（VS Code 版，在開發機用模擬 Ollama 測過，還沒在伺服器實測）：`new-project.ps1`；`setup-vscode.ps1` 另外寫入 VS Code 內建 Agent 的模型設定；安裝程式建立 `-agent` 模型版本（9b 放不進顯示卡時自動從 64K 降到 32K）；網頁的模型選單把 `-agent` 版本標成「專案開發用」。README 補回專家角色（.NET、前端、SQL、統計、一般助理）的說明。
 
-**接下來的功能與順序在 [docs/ROADMAP.md](docs/ROADMAP.md)**：階段 0 外部連線安全 → 1 開發工具（.NET 10、VS Code 內建 Agent 取代 Continue、Agent 專用模型版本）→ 2 共用基礎（背景佇列、來源連接、續傳上傳、同步工具）→ 3 影片素材庫 → 4 專案分析 → 5 MCP 與 API 整合。
+**接下來的功能與順序在 [docs/ROADMAP.md](docs/ROADMAP.md)**：階段 0 外部連線安全 → 1 開發工具（.NET 10；VS Code 內建 Agent 與 Agent 專用模型版本已完成）→ 2 共用基礎（背景佇列、來源連接、續傳上傳、同步工具）→ 3 影片素材庫 → 4 專案分析 → 5 MCP 與 API 整合。專案開發模式的伺服器背景版排在階段 2 之後。
 
 - 2026-12-24 APP 模式（可安裝的網頁 App、手機版面）；聯網搜尋加上 `WEB_FRESH` 後備。用測試閘道（8687）加真的 Ollama 實測過：四個頁面、qwen3.5:9b 對話（約 73 tok/s）、聯網搜尋、manifest 可安裝。
 
@@ -143,3 +147,6 @@ Invoke-RestMethod http://localhost:8686/gateway/models | select name, sizeGB
 4. 用手機實際安裝 App（iPhone Safari、Android Chrome 各一次），確認圖示、抽屜側欄與鍵盤彈出時的版面。
 5. 其他電腦重新執行教學頁的一行指令，讓 Continue 改用新模型（程式碼索引換成 qwen3-embedding:0.6b 後會重建索引）。
 6. 舊模型：`qwen2.5-coder:14b`、`qwen3:14b` 已在 2026-12-27 移除。`deepseek-r1:14b` 使用者決定先保留，不要主動建議刪除。`nomic-embed-text` 等其他電腦都重新執行教學頁指令（第 5 項）之後再問使用者要不要移除。
+7. 專案開發模式（2026-12-28 加入）：
+   - 伺服器：`git pull` 後由使用者重跑 `install.cmd`，確認 `install.log` 有建立 `qwen3.6:35b-a3b-agent`、`qwen3.5:9b-agent`，記下 9b 是 64K 還是 32K（qwen3.6:35b-a3b 沒裝的話先 `ollama pull`）；用 `ollama ps` 看兩個版本的 GPU 比例與速度。
+   - 用戶端：重跑教學頁的一行指令（現在也會寫入 VS Code 內建 Agent 的模型），再執行 `new-project.cmd`（需要本專案的檔案），用「專案開發」模式跑一個小專案，看需求訪談、規格、任務拆分與逐項實作的品質；必要時調整 `new-project.ps1` 裡的提示詞。

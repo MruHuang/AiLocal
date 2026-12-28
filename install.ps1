@@ -82,6 +82,33 @@ function Get-FfmpegZipUrl {
     return @{ Url = $base + $name; Name = $name; Checksums = $base + 'checksums.sha256' }
 }
 
+# 建立 Agent 專用版本：同一個模型檔，只把上下文開大（Modelfile 不能有 BOM）
+function New-AgentVariant([string]$exe, [string]$name, [string]$from, [int]$numCtx) {
+    $file = Join-Path ([IO.Path]::GetTempPath()) ("ailocal-modelfile-" + [guid]::NewGuid().ToString('N') + '.txt')
+    [IO.File]::WriteAllText($file, "FROM $from`nPARAMETER num_ctx $numCtx`n", (New-Object System.Text.UTF8Encoding($false)))
+    try {
+        $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1 會把 stderr 的進度訊息當成錯誤
+        & $exe create $name -f $file 2>&1 | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } finally {
+        Remove-Item $file -ErrorAction SilentlyContinue
+    }
+}
+
+# 載入模型後看 /api/ps：整個放進顯示卡回傳 true，有一部分在系統記憶體回傳 false，無法判斷回傳 $null
+function Test-FullyOnGpu([string]$name) {
+    try {
+        $body = @{ model = $name; prompt = ''; keep_alive = '1m' } | ConvertTo-Json
+        Invoke-RestMethod 'http://127.0.0.1:11434/api/generate' -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 600 | Out-Null
+        $loaded = @((Invoke-RestMethod 'http://127.0.0.1:11434/api/ps' -TimeoutSec 10).models) |
+            Where-Object { $_.name -eq $name -or $_.model -eq $name } | Select-Object -First 1
+        if (-not $loaded -or -not $loaded.size) { return $null }
+        return ([int64]$loaded.size_vram -ge [int64]$loaded.size)
+    } catch {
+        return $null
+    }
+}
+
 # ---------- 0. 系統管理員檢查 ----------
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -250,6 +277,24 @@ if (-not $SkipModels) {
         if ($done) { Ok "$name 完成" } else { Warn "$name 下載失敗，稍後可手動執行：ollama pull $name" }
     }
 
+    # Agent 專用版本（VS Code Agent、專案開發）：原模型有裝才建立；每次安裝都重建，確保上下文設定是最新的
+    $installed = @((Invoke-RestMethod 'http://127.0.0.1:11434/api/tags').models | ForEach-Object { $_.name })
+    foreach ($v in @($catalogJson.agentVariants)) {
+        if (-not $v) { continue }
+        $baseTag = if ($v.from -like '*:*') { $v.from } else { "$($v.from):latest" }
+        if ($installed -notcontains $baseTag) { continue }
+        $ctx = [int]$v.numCtx
+        if (-not (New-AgentVariant $ollamaExe $v.name $v.from $ctx)) { Warn "建立 $($v.name) 失敗"; continue }
+        if ($v.fallbackNumCtx) {
+            Write-Host "    檢查 $($v.name) 在上下文 $ctx 時能否整個放進顯示卡 …"
+            if ((Test-FullyOnGpu $v.name) -eq $false) {
+                $ctx = [int]$v.fallbackNumCtx
+                if (-not (New-AgentVariant $ollamaExe $v.name $v.from $ctx)) { Warn "建立 $($v.name) 失敗"; continue }
+            }
+        }
+        Ok "$($v.name)（$($v.from)，上下文 $ctx）"
+    }
+
     # 舊版目錄的模型：只提示，不自動刪除（也許還有程式在用）
     $installed = @((Invoke-RestMethod 'http://127.0.0.1:11434/api/tags').models | ForEach-Object { $_.name })
     foreach ($r in @($catalogJson.retired)) {
@@ -413,7 +458,7 @@ if ($WithTailscale) {
 
 # ---------- 6. VS Code ----------
 if (-not $SkipVSCode) {
-    Step '設定 VS Code（Continue 擴充）'
+    Step '設定 VS Code（Agent 模型與 Continue 擴充）'
     & (Join-Path $RepoRoot 'scripts\setup-vscode.ps1') -Server "http://localhost:$Port" -ApiKey $apiKey
 }
 
@@ -421,19 +466,19 @@ if (-not $SkipVSCode) {
 $lanIps = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
     Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.PrefixOrigin -ne 'WellKnown' } |
     Select-Object -ExpandProperty IPAddress
-$publicIp = try { Invoke-RestMethod 'https://api.ipify.org' -TimeoutSec 5 } catch { '（無法取得）' }
 
 Write-Host "`n================ 安裝完成 ================" -ForegroundColor Green
 Write-Host "本機網頁介面： http://localhost:$Port"
 foreach ($ip in $lanIps) { Write-Host "區網網頁介面： http://$($ip):$Port" }
 Write-Host "旅遊剪輯：     http://localhost:$Port/travel.html（素材與成品在 $TravelDir）"
 Write-Host "統計分析：     http://localhost:$Port/stats.html"
-Write-Host "外網（需在路由器設定轉發 TCP $Port 到本機）： http://$($publicIp):$Port"
+Write-Host "外網：建議用 Tailscale 連線（安裝時加 -WithTailscale），不要在路由器開放 TCP $Port（http 會以明碼傳送 API Key）"
 Write-Host "API Key：      $apiKey" -ForegroundColor Yellow
 Write-Host "API Key 也存在 $InstallDir\API_KEY.txt"
 Write-Host "OpenAI 相容端點：http://<主機>:$Port/v1   Ollama 原生端點：http://<主機>:$Port/api"
 Write-Host "其他電腦的 VS Code：開啟 http://<主機>:$Port/guide.html 照著做（或執行 scripts\setup-vscode.cmd）"
 Write-Host "其他程式串接 API：開啟 http://<主機>:$Port/api-guide.html（位址、Key、各語言範例）"
+Write-Host "開新專案（專案開發模式）：在要寫程式的電腦執行 scripts\new-project.cmd（需要本專案的檔案）"
 Write-Host '==========================================' -ForegroundColor Green
 }
 finally {

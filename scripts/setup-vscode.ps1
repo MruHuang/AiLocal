@@ -1,17 +1,23 @@
 ﻿<#
 .SYNOPSIS
-  設定 VS Code 的 Continue 擴充連線到 AiLocal（伺服器本機或其他電腦都可用，不需系統管理員）。
+  設定 VS Code 連線到 AiLocal（伺服器本機或其他電腦都可用，不需系統管理員）：
+  - VS Code 內建的 Agent：把伺服器的模型加成 Custom Endpoint（chatLanguageModels.json 的「AiLocal」群組），
+    可讀檔、改檔、執行指令，專案開發模式用這個
+  - Continue 擴充：側欄對話與打字時的自動補完
 
 .EXAMPLE
   .\setup-vscode.ps1 -Server http://192.168.1.10:8686 -ApiKey sk-local-xxxx
   .\setup-vscode.ps1 -ConfigPath D:\temp\config.yaml -NoExtension   # 只產生設定檔，不安裝擴充
+  .\setup-vscode.ps1 -VsCodeModelsPath D:\temp\chatLanguageModels.json   # VS Code 模型設定寫到指定檔案
 #>
 [CmdletBinding()]
 param(
     [string]$Server = '',
     [string]$ApiKey = '',
     [string]$ConfigPath = '',
-    [switch]$NoExtension
+    [string]$VsCodeModelsPath = '',
+    [switch]$NoExtension,
+    [switch]$SkipVsCodeChat
 )
 
 $ErrorActionPreference = 'Stop'
@@ -106,6 +112,98 @@ function ModelBlock([string]$display, [string]$model, [string]$roles) {
 "@
 }
 
+# 每個模型的上下文長度：Agent 專用版本問伺服器實際的 num_ctx（安裝時可能因顯示記憶體不足而縮小），
+# 其他模型用伺服器預設（start-ollama.cmd 的 OLLAMA_CONTEXT_LENGTH）
+$variantNames = @(if ($catalog -and $catalog.agentVariants) { $catalog.agentVariants | ForEach-Object { $_.name } })
+$contextCache = @{}
+function Get-ContextLength([string]$name) {
+    if ($contextCache.ContainsKey($name)) { return $contextCache[$name] }
+    $ctx = 16384
+    if ($variantNames -contains $name -or $name -match '-agent$') {
+        $v = $catalog.agentVariants | Where-Object { $_.name -eq $name } | Select-Object -First 1
+        if ($v) { $ctx = [int]$v.numCtx }
+        try {
+            $show = Invoke-RestMethod "$Server/api/show" -Method Post -Headers $headers -ContentType 'application/json' `
+                -Body (@{ model = $name } | ConvertTo-Json) -TimeoutSec 15
+            $m = [regex]::Match([string]$show.parameters, 'num_ctx\s+(\d+)')
+            if ($m.Success) { $ctx = [int]$m.Groups[1].Value }
+        } catch { }
+    }
+    $contextCache[$name] = $ctx
+    return $ctx
+}
+
+# VS Code 內建 Agent 的模型選單：Agent 專用版本排最前面（依 models.json 的順序，首選在前），其次依角色。
+# Continue 維持 $chatModels 的順序（主力排第一，因為 Continue 預設選第一個）
+$vsChatModels = @($chatModels | Sort-Object @{ Expression = {
+            $vi = [array]::IndexOf($variantNames, $_.name)
+            if ($vi -ge 0) { $vi } elseif ($_.name -match '-agent$') { 50 } else { 100 } } }, @{ Expression = {
+            $r = Get-Role $_.name
+            $i = [array]::IndexOf($roleOrder, $r)
+            if ($i -ge 0) { $i } elseif ($retiredNames -contains ($_.name -replace ':latest$', '')) { 200 } else { 100 } } }, name)
+
+# 3. VS Code 內建 Agent：寫入 chatLanguageModels.json 的「AiLocal」群組（Custom Endpoint，OpenAI 相容 API），保留其他群組
+function Get-VsCodeModelEntry($m) {
+    $ctx = Get-ContextLength $m.name
+    $isVariant = $variantNames -contains $m.name -or $m.name -match '-agent$'
+    $role = Get-Role $m.name
+    $label = if ($isVariant) { "$($m.name -replace '-agent$', '') 專案開發（$([int]($ctx / 1024))K）" }
+             elseif ($roleLabel.ContainsKey($role)) { "$($m.name)（$($roleLabel[$role])）" }
+             else { $m.name }
+    [ordered]@{
+        id              = $m.name
+        name            = $label
+        url             = "$Server/v1/chat/completions"
+        toolCalling     = [bool]($m.caps -contains 'tools')
+        vision          = [bool]($m.caps -contains 'vision')
+        thinking        = [bool]($m.caps -contains 'thinking')
+        contextWindow   = $ctx
+        maxOutputTokens = $(if ($ctx -ge 32768) { 8192 } else { 4096 })
+    }
+}
+
+$vsTargets = @()
+if ($VsCodeModelsPath) { $vsTargets = @($VsCodeModelsPath) }
+elseif (-not $SkipVsCodeChat) {
+    foreach ($dir in @('Code', 'Code - Insiders')) {
+        $userDir = Join-Path $env:APPDATA "$dir\User"
+        if (Test-Path $userDir) { $vsTargets += (Join-Path $userDir 'chatLanguageModels.json') }
+    }
+    if ($vsTargets.Count -eq 0) { $vsTargets = @(Join-Path $env:APPDATA 'Code\User\chatLanguageModels.json') }
+}
+$knownCaps = @($vsChatModels | Where-Object { $_.caps.Count -gt 0 })
+if ($vsTargets.Count -gt 0 -and $knownCaps.Count -eq 0) {
+    Write-Host '    [!] 無法取得伺服器上的模型能力，略過 VS Code 內建 Agent 的設定（連得上伺服器後再執行一次）' -ForegroundColor Yellow
+    $vsTargets = @()
+}
+foreach ($vsPath in $vsTargets) {
+    $groups = @()
+    $raw = if (Test-Path $vsPath) { Get-Content $vsPath -Raw -Encoding UTF8 } else { '' }
+    if ($raw -and $raw.Trim()) {
+        try {
+            $parsed = $raw | ConvertFrom-Json
+            $groups = @(@($parsed) | ForEach-Object { $_ } | Where-Object { $_ })
+        } catch {
+            Write-Host "    [!] $vsPath 不是標準 JSON（可能有註解），沒有修改。請在 VS Code 執行「Chat: Manage Language Models」手動加入 Custom Endpoint：$Server/v1/chat/completions" -ForegroundColor Yellow
+            continue
+        }
+        $bak = "$vsPath.bak-$(Get-Date -Format yyyyMMddHHmmss)"
+        Copy-Item $vsPath $bak
+    }
+    $groups = @($groups | Where-Object { -not ($_.vendor -eq 'customendpoint' -and $_.name -eq 'AiLocal') })
+    $groups += [pscustomobject][ordered]@{
+        name    = 'AiLocal'
+        vendor  = 'customendpoint'
+        apiKey  = $ApiKey
+        apiType = 'chat-completions'
+        models  = @($knownCaps | ForEach-Object { [pscustomobject](Get-VsCodeModelEntry $_) })
+    }
+    New-Item -ItemType Directory -Force -Path (Split-Path $vsPath -Parent) | Out-Null
+    $json = ConvertTo-Json -InputObject @($groups) -Depth 10
+    [IO.File]::WriteAllText($vsPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+    Write-Host "    [OK] VS Code 內建 Agent：已寫入 $vsPath（$($knownCaps.Count) 個模型）" -ForegroundColor Green
+}
+
 $sb = New-Object System.Text.StringBuilder
 [void]$sb.AppendLine('# 由 AiLocal setup-vscode.ps1 產生')
 [void]$sb.AppendLine('name: AiLocal')
@@ -115,6 +213,7 @@ $sb = New-Object System.Text.StringBuilder
 foreach ($m in $chatModels) {
     $role = Get-Role $m.name
     $display = if ($roleLabel.ContainsKey($role)) { "$($m.name)（$($roleLabel[$role])）" }
+               elseif ($variantNames -contains $m.name -or $m.name -match '-agent$') { "$($m.name)（專案開發）" }
                elseif ($retiredNames -contains ($m.name -replace ':latest$', '')) { "$($m.name)（舊）" }
                else { $m.name }
     [void]$sb.AppendLine((ModelBlock $display $m.name 'chat, edit, apply'))
@@ -124,7 +223,7 @@ foreach ($m in $chatModels) {
     if ($m.caps -contains 'vision') { $caps += 'image_input' }
     if ($caps.Count -gt 0) { [void]$sb.AppendLine("    capabilities: [$($caps -join ', ')]") }
     [void]$sb.AppendLine('    defaultCompletionOptions:')
-    [void]$sb.AppendLine('      contextLength: 16384')
+    [void]$sb.AppendLine("      contextLength: $(Get-ContextLength $m.name)")
     [void]$sb.AppendLine('      temperature: 0.2')
 }
 [void]$sb.AppendLine((ModelBlock '自動補完' $autocomplete 'autocomplete'))
@@ -145,7 +244,7 @@ rules:
   - 修改程式時只給出需要變更的部分，並說明修改原因。
 '@)
 
-# 3. 寫入 Continue 設定（備份舊檔）
+# 4. 寫入 Continue 設定（備份舊檔）
 $cfg = if ($ConfigPath) { $ConfigPath } else { Join-Path $env:USERPROFILE '.continue\config.yaml' }
 New-Item -ItemType Directory -Force -Path (Split-Path $cfg -Parent) | Out-Null
 if (Test-Path $cfg) {
@@ -156,7 +255,7 @@ if (Test-Path $cfg) {
 [IO.File]::WriteAllText($cfg, $sb.ToString(), (New-Object System.Text.UTF8Encoding($false)))
 Write-Host "    [OK] 已寫入 $cfg" -ForegroundColor Green
 
-# 4. 安裝 Continue 擴充
+# 5. 安裝 Continue 擴充
 $code = if ($NoExtension) { $null } else { Get-Command code -ErrorAction SilentlyContinue }
 if (-not $code -and -not $NoExtension) {
     $candidate = Join-Path $env:LOCALAPPDATA 'Programs\Microsoft VS Code\bin\code.cmd'
@@ -170,5 +269,7 @@ if ($code) {
 }
 
 Write-Host ''
-Write-Host '使用方式：重新開啟 VS Code → 左側欄點 Continue 圖示 → 上方下拉選單切換模型即可對話。'
-Write-Host '  選取程式碼按 Ctrl+L：帶入對話詢問；Ctrl+I：直接要求修改；打字時會自動出現補完建議（Tab 接受）。'
+Write-Host '使用方式（設定完請重新開啟 VS Code）：'
+Write-Host '  專案開發：用 new-project.cmd 開新專案 → VS Code 聊天視窗的模式選「專案開發」，模型選「qwen3.6:35b-a3b 專案開發」（品質最高）或「qwen3.5:9b 專案開發」（較快）。'
+Write-Host '  一般 Agent：聊天視窗模式選 Agent，模型選 AiLocal 群組的模型；它會讀檔、改檔、執行指令，動手前會先問你。'
+Write-Host '  Continue：左側欄 Continue 圖示可對話；打字時會自動出現補完建議（Tab 接受）。'
