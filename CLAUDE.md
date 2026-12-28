@@ -10,6 +10,7 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 - **閘道** `src/LocalAiGateway`（.NET 8，Windows 服務 `LocalAiGateway`，`:8686`）：API Key 驗證（本機可免 Key）、錯誤次數鎖定、CORS、轉送 `/v1/*` 與 `/api/*` 到 Ollama、提供網頁、聯網搜尋、服務開關。
 - **網頁** `wwwroot`：對話 `index.html`、旅遊剪輯 `travel.html`、統計分析 `stats.html`、VS Code 連線教學 `guide.html`、API 串接說明 `api-guide.html`；可以安裝成 App（`manifest.webmanifest`）。
 - **安裝** `install.ps1`（`install.cmd` 以系統管理員執行）、`uninstall.ps1`、`scripts/setup-vscode.ps1`（產生 Continue 擴充設定；閘道也在 `/setup-vscode.ps1` 提供下載）。
+- **新增 API Key** `scripts/add-api-keys.cmd`（呼叫 `add-api-keys.ps1`，需要系統管理員）：在設定檔的 `Gateway.ApiKeys` 後面加幾組（預設 3，`-Count` 可改），保留原有的並重新啟動閘道；新的 Key 只顯示在視窗裡。Claude 讀不到設定檔，要使用者自己執行。
 - **模型目錄** `models.json`：`role`（main、autocomplete、embed、coder-max、general、reasoning、coder）決定網頁、旅遊剪輯、統計分析與 VS Code 的預設模型；`minRamGB` 讓安裝程式略過記憶體不夠的模型；`retired` 是被取代的舊模型（只提示 `ollama rm`，不自動刪）；Ollama 低於 `minOllamaVersion` 時安裝程式會自動更新。
 
 ## 主要檔案

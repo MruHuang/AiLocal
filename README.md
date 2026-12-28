@@ -151,6 +151,7 @@ VS Code (Continue) ──────────────┐
 
 - Base URL：`http://<伺服器>:8686/v1`（OpenAI 相容）；Ollama 原生介面是 `http://<伺服器>:8686/api`
 - API Key：`C:\AiLocal\API_KEY.txt` 的內容，放在標頭 `Authorization: Bearer <Key>`（也接受 `x-api-key`）；程式與伺服器在同一台電腦、用 `localhost` 連線時不需要 Key
+- 要給不同程式或不同人各自的 Key：按兩下 `scripts\add-api-keys.cmd`（預設新增 3 組，原有的保留；會重新啟動閘道，新的 Key 只顯示在視窗裡）。
 - 逾時請設 5～10 分鐘（模型第一次載入要十幾秒，長回答更久）；伺服器暫停 AI 時會回 503
 - 每個模型一次處理一個請求，上下文上限 16,384 tokens
 - 範例：[samples/csharp](samples/csharp)（OpenAI SDK 與 HttpClient 兩種寫法）、[samples/js](samples/js)（原生 fetch 串流）
