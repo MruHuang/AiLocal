@@ -11,6 +11,22 @@ public sealed class FolderConfig
     public string Name { get; set; } = "";
     public string Path { get; set; } = "";
     public bool Writable { get; set; }
+
+    /// <summary>允許網頁在這個資料夾執行檢查指令（建置、測試）。預設關閉：開啟等於允許 AI 寫的程式在這台電腦上執行。</summary>
+    public bool AllowRun { get; set; }
+
+    /// <summary>這個資料夾自訂的檢查：名稱 → 指令。網頁只能用名稱指定，不能傳指令內容。</summary>
+    public Dictionary<string, CheckCommandConfig> Checks { get; set; } = [];
+}
+
+public sealed class CheckCommandConfig
+{
+    /// <summary>執行檔：名稱（從 PATH 找）、完整路徑，或相對於資料夾的路徑。</summary>
+    public string Command { get; set; } = "";
+    public List<string> Args { get; set; } = [];
+    /// <summary>工作目錄，相對於資料夾；空白就是資料夾本身。</summary>
+    public string? Cwd { get; set; }
+    public int? TimeoutSeconds { get; set; }
 }
 
 /// <summary>
@@ -28,6 +44,17 @@ public sealed class SyncConfig
     public int MaxListEntries { get; set; } = 2000;
     public List<string> Exclude { get; set; } = [];
     public bool Backup { get; set; } = true;
+
+    /// <summary>網址檢查與頁面檢查另外允許的主機（「主機」或「主機:埠」）。這台電腦自己（localhost、127.0.0.1）一律允許。</summary>
+    public List<string> AllowHosts { get; set; } = [];
+    /// <summary>檢查指令的預設逾時（秒）。</summary>
+    public int CheckTimeoutSeconds { get; set; } = 300;
+    /// <summary>每項檢查回傳的輸出上限（字元）。</summary>
+    public int MaxCheckOutputChars { get; set; } = 16000;
+    /// <summary>頁面檢查用的瀏覽器；不填就自動找 Edge 或 Chrome。</summary>
+    public string? BrowserPath { get; set; }
+    /// <summary>頁面檢查時，頁面可不可以載入公開網際網路上的資源（CDN 的函式庫等）。內部網路位址一律要在允許清單內。</summary>
+    public bool PageAllowInternet { get; set; } = true;
 
     [JsonIgnore] public string FilePath { get; private set; } = "";
     [JsonIgnore] public string DataDirectory => System.IO.Path.GetDirectoryName(FilePath)!;
@@ -73,6 +100,9 @@ public sealed class SyncConfig
     public static bool IsValidFolderName(string name) =>
         name.Length is > 0 and <= 40 && name.Trim() == name &&
         name.All(c => char.IsLetterOrDigit(c) || c is '-' or '_' or '.' or ' ') && name[0] != '.' && name[^1] != '.';
+
+    public static bool IsValidCheckName(string name) =>
+        name.Length is > 0 and <= 40 && char.IsAsciiLetterOrDigit(name[0]) && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
 
     /// <summary>檢查要開放的資料夾，回傳整理過的完整路徑；不適合開放時丟出 <see cref="ArgumentException"/>。</summary>
     public static string NormalizeFolderPath(string path)

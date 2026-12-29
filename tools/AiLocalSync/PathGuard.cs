@@ -11,6 +11,8 @@ public sealed class SyncException(string code, string message) : Exception(messa
     public static SyncException Conflict(string m) => new("conflict", m);
     public static SyncException TooLarge(string m) => new("too_large", m);
     public static SyncException Unsupported(string m) => new("unsupported", m);
+    public static SyncException Busy(string m) => new("busy", m);
+    public static SyncException NoBrowser(string m) => new("no_browser", m);
 }
 
 /// <summary>

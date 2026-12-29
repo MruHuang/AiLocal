@@ -253,6 +253,291 @@ finally
     try { Directory.Delete(temp, true); } catch { }
 }
 
+// ---------- 3. 檢查功能（指令、網址、頁面） ----------
+var checkTemp = Path.Combine(Path.GetTempPath(), "ailocalsync-check-" + Guid.NewGuid().ToString("N")[..8]);
+try
+{
+    Console.WriteLine("允許的主機");
+    var policy = new HostPolicy(["dev.example.test", "192.168.1.20:5000", "bad/entry", "http://x"]);
+    foreach (var ok in new[] { "http://localhost/", "http://LOCALHOST:5000/x", "https://127.0.0.1:8443/", "http://127.8.9.1/", "http://[::1]:3000/", "http://localhost./", "http://dev.example.test:8080/", "http://192.168.1.20:5000/a" })
+        Check($"允許 {ok}", policy.IsAllowed(new Uri(ok)));
+    foreach (var bad in new[] { "http://192.168.1.20/", "http://192.168.1.20:5001/", "http://192.168.1.1/", "http://example.com/", "http://localhost.example.com/", "http://127.0.0.1.example.com/", "http://sub.dev.example.test/", "ftp://localhost/", "file:///C:/Windows/win.ini", "http://169.254.169.254/latest/meta-data/", "http://localhost@192.168.1.1/" })
+        Check($"不允許 {bad}", !policy.IsAllowed(new Uri(bad)));
+    Check("十進位寫法的 127.0.0.1 仍然是本機", policy.IsAllowed(new Uri("http://2130706433/")));
+    Check("十進位寫法的內網位址不允許", !policy.IsAllowed(new Uri("http://3232235777/")));
+    Check("允許清單格式", HostPolicy.TryParseEntry("Dev.Example.test:8080", out var entryHost, out var entryPort) && entryHost == "dev.example.test" && entryPort == 8080
+        && HostPolicy.TryParseEntry("10.0.0.5", out _, out var noPort) && noPort is null
+        && !HostPolicy.TryParseEntry("http://a", out _, out _) && !HostPolicy.TryParseEntry("a/b", out _, out _) && !HostPolicy.TryParseEntry("*", out _, out _) && !HostPolicy.TryParseEntry("a:99999", out _, out _) && !HostPolicy.TryParseEntry("", out _, out _));
+    foreach (var ip in new[] { "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.0.1", "127.0.0.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "::1", "fe80::1", "fc00::1", "fd12::1", "::ffff:192.168.1.1", "::" })
+        Check($"內部位址 {ip}", !HostPolicy.IsPublicAddress(System.Net.IPAddress.Parse(ip)));
+    foreach (var ip in new[] { "8.8.8.8", "1.1.1.1", "172.32.0.1", "100.128.0.1", "2606:4700::1111" })
+        Check($"公開位址 {ip}", HostPolicy.IsPublicAddress(System.Net.IPAddress.Parse(ip)));
+
+    Console.WriteLine("輸出截斷與指令解析");
+    var longText = string.Concat(Enumerable.Range(1, 2000).Select(i => $"line{i}\n"));
+    var cut = CommandRunner.KeepEnds(longText, 1000);
+    Check("太長時保留開頭與結尾", cut.StartsWith("line1\n") && cut.EndsWith("line2000\n") && cut.Contains("中間省略") && cut.Length < 1100);
+    Check("不長就原樣", CommandRunner.KeepEnds("short", 1000) == "short");
+    var tailBuffer = new TailBuffer(4000);
+    for (var i = 0; i < 5000; i++) tailBuffer.Append(Encoding.UTF8.GetBytes($"row{i}\n"));
+    var kept = Encoding.UTF8.GetString(tailBuffer.ToArray());
+    Check("輸出暫存只留頭尾", tailBuffer.Dropped && kept.StartsWith("row0\n") && kept.EndsWith("row4999\n") && kept.Length < 4200);
+    Check("UTF-8 輸出解碼", CommandRunner.Decode(Encoding.UTF8.GetBytes("錯誤 CS1002")) == "錯誤 CS1002");
+    Check("批次檔參數", CommandRunner.IsSafeBatchArgument("--configuration") && !CommandRunner.IsSafeBatchArgument("a&calc") && !CommandRunner.IsSafeBatchArgument("%PATH%") && !CommandRunner.IsSafeBatchArgument("a\"b"));
+    Check("檢查名稱", SyncConfig.IsValidCheckName("build") && SyncConfig.IsValidCheckName("dotnet-test") && !SyncConfig.IsValidCheckName("a b") && !SyncConfig.IsValidCheckName("-x") && !SyncConfig.IsValidCheckName("測試") && !SyncConfig.IsValidCheckName(""));
+
+    var proj = Path.Combine(checkTemp, "proj");
+    var plain = Path.Combine(checkTemp, "plain");
+    Directory.CreateDirectory(Path.Combine(proj, "App"));
+    Directory.CreateDirectory(Path.Combine(proj, "Tests"));
+    Directory.CreateDirectory(Path.Combine(proj, "scripts"));
+    Directory.CreateDirectory(Path.Combine(proj, "node_modules", "pkg"));
+    Directory.CreateDirectory(plain);
+    File.WriteAllText(Path.Combine(proj, "App.sln"), "");
+    File.WriteAllText(Path.Combine(proj, "App", "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+    File.WriteAllText(Path.Combine(proj, "Tests", "Tests.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"Microsoft.NET.Test.Sdk\" Version=\"17.0.0\" /></ItemGroup></Project>");
+    File.WriteAllText(Path.Combine(proj, "node_modules", "pkg", "Evil.csproj"), "<Project />");
+    File.WriteAllText(Path.Combine(proj, "package.json"), "{ \"scripts\": { \"test\": \"node test.js\" } }");
+    File.WriteAllText(Path.Combine(plain, "package.json"), "{ \"scripts\": { \"test\": \"echo \\\"Error: no test specified\\\" && exit 1\" } }");
+    File.WriteAllText(Path.Combine(proj, "dotnet.cmd"), "@echo HIJACKED\r\n");
+    File.WriteAllText(Path.Combine(proj, "scripts", "say.cmd"), "@echo off\r\necho said %1\r\nexit /b 0\r\n");
+    Directory.CreateDirectory(Path.Combine(proj, "my scripts"));
+    File.Copy(Path.Combine(proj, "scripts", "say.cmd"), Path.Combine(proj, "my scripts", "say it.cmd"));
+
+    var checkGuard = new PathGuard();
+    var builtins = CheckService.DetectBuiltins(proj, checkGuard);
+    Check("偵測到 dotnet-build（用方案檔）", builtins.Any(b => b.Name == "dotnet-build" && b.Command == "dotnet" && b.Args.SequenceEqual(new[] { "build", "App.sln", "--nologo" })));
+    Check("偵測到 dotnet-test", builtins.Any(b => b.Name == "dotnet-test" && b.Args.SequenceEqual(new[] { "test", "App.sln", "--nologo" })));
+    Check("偵測到 npm-test", builtins.Any(b => b.Name == "npm-test" && b.Command == "npm" && b.Args.SequenceEqual(new[] { "test" })));
+    Check("沒有專案就沒有內建檢查（npm init 的預設 test 不算）", CheckService.DetectBuiltins(plain, checkGuard).Count == 0);
+    File.Delete(Path.Combine(proj, "App.sln"));
+    var noSln = CheckService.DetectBuiltins(proj, checkGuard);
+    Check("沒有方案檔時用專案檔，而且不會找到 node_modules 裡的", noSln.First(b => b.Name == "dotnet-build").Args[1] == Path.Combine("App", "App.csproj") && noSln.First(b => b.Name == "dotnet-test").Args[1] == Path.Combine("Tests", "Tests.csproj"));
+
+    if (OperatingSystem.IsWindows())
+    {
+        var cmdExe = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+        Check("從 PATH 找執行檔", CommandRunner.ResolveExecutable("cmd", proj)?.Equals(cmdExe, StringComparison.OrdinalIgnoreCase) == true);
+        Check("只有名稱時不找資料夾裡的同名檔案", CommandRunner.ResolveExecutable("dotnet", proj, Environment.SystemDirectory) is null);
+        Check("PATH 裡的相對路徑不算", CommandRunner.ResolveExecutable("dotnet", proj, ".") is null);
+        Check("資料夾裡的腳本要寫出相對路徑", CommandRunner.ResolveExecutable("scripts\\say", proj) == Path.Combine(proj, "scripts", "say.cmd"));
+        Check("相對路徑不能跑到資料夾外面", CommandRunner.ResolveExecutable("..\\plain\\x.cmd", proj) is null);
+        Check("不接受引號或萬用字元", CommandRunner.ResolveExecutable("cm\"d", proj) is null && CommandRunner.ResolveExecutable("c*d", proj) is null);
+
+        var checkLog = new List<string>();
+        void AddLog(string line) { lock (checkLog) checkLog.Add(line); }
+        var customChecks = new Dictionary<string, CheckCommandConfig>
+        {
+            ["ok"] = new() { Command = "cmd", Args = ["/d", "/c", "echo hello from check"] },
+            ["fail"] = new() { Command = "cmd", Args = ["/d", "/c", "echo before & echo boom 1>&2 & exit 3"] },
+            ["slow"] = new() { Command = "cmd", Args = ["/d", "/c", "ping -n 60 127.0.0.1"], TimeoutSeconds = 5 },
+            ["noisy"] = new() { Command = "cmd", Args = ["/d", "/c", "for /L %i in (1,1,3000) do @echo noisy-line-%i"] },
+            ["script"] = new() { Command = "scripts\\say.cmd", Args = ["two words"] },
+            ["spaced"] = new() { Command = "my scripts\\say it.cmd", Args = ["plain", "ignored"] },
+            ["unsafe"] = new() { Command = "scripts\\say.cmd", Args = ["a&echo INJECTED"] },
+            ["where"] = new() { Command = "cmd", Args = ["/d", "/c", "cd"], Cwd = "App" },
+            ["escape"] = new() { Command = "cmd", Args = ["/d", "/c", "cd"], Cwd = "..\\plain" },
+            ["missing"] = new() { Command = "no-such-program-xyz" },
+        };
+        var checkFolders = new[]
+        {
+            new CheckFolder(new SyncRoot("proj", proj, true), true, customChecks),
+            new CheckFolder(new SyncRoot("locked", plain, true), false, customChecks)
+        };
+        var checkService = new CheckService(checkFolders, checkGuard, new HostPolicy(), new CheckOptions { MaxOutputChars = 2000, DefaultTimeoutSeconds = 30 }, AddLog);
+        async Task<JsonObject> RunChecks(string root, params object[] checks) =>
+            await checkService.DispatchAsync(JsonSerializer.SerializeToElement(new { id = "c", op = "check", root, checks }), CancellationToken.None);
+        JsonNode First(JsonObject reply) => reply["result"]!["results"]![0]!;
+
+        Console.WriteLine("指令檢查");
+        var r = await RunChecks("locked", new { type = "command", name = "ok" });
+        Check("沒有 allow-run 的資料夾被拒絕", r["ok"]!.GetValue<bool>() == false && r["code"]!.GetValue<string>() == "forbidden" && r["error"]!.GetValue<string>().Contains("allow-run"));
+        r = await RunChecks("proj", new { type = "command", name = "nope" });
+        Check("不存在的檢查名稱被拒絕", r["code"]?.GetValue<string>() == "not_found" && r["error"]!.GetValue<string>().Contains("ok"));
+        r = await RunChecks("proj", new { type = "command", name = "ok", command = "calc.exe" });
+        Check("網頁帶指令內容被拒絕", r["code"]?.GetValue<string>() == "bad_request");
+        r = await RunChecks("proj", new { type = "command", name = "ok", args = new[] { "/c", "calc" } });
+        Check("網頁帶參數被拒絕", r["code"]?.GetValue<string>() == "bad_request");
+        r = await RunChecks("proj", new { type = "shell", name = "ok" });
+        Check("不認得的檢查種類被拒絕", r["code"]?.GetValue<string>() == "bad_request");
+        r = await RunChecks("proj", new { type = "command", name = "ok" }, new { type = "command", name = "nope" });
+        Check("有一項不合格就整個不執行", r["code"]?.GetValue<string>() == "not_found" && !checkLog.Any(l => l.Contains("command:ok")));
+        r = await RunChecks("nowhere", new { type = "command", name = "ok" });
+        Check("沒有開放的資料夾", r["code"]?.GetValue<string>() == "not_found");
+        r = await RunChecks("proj", new { type = "command", name = "escape" });
+        Check("工作目錄不能在資料夾外面", r["code"]?.GetValue<string>() == "forbidden");
+        r = await RunChecks("proj", Enumerable.Range(0, 11).Select(_ => (object)new { type = "command", name = "ok" }).ToArray());
+        Check("一次太多項被拒絕", r["code"]?.GetValue<string>() == "bad_request");
+
+        r = await RunChecks("proj", new { type = "command", name = "ok" });
+        Check("成功的指令", r["ok"]!.GetValue<bool>() && r["result"]!["passed"]!.GetValue<bool>() && First(r)["exitCode"]!.GetValue<int>() == 0 && First(r)["output"]!.GetValue<string>().Contains("hello from check") && First(r)["command"]!.GetValue<string>().StartsWith("cmd "));
+        r = await RunChecks("proj", new { type = "command", name = "OK" });
+        Check("名稱不分大小寫", r["ok"]!.GetValue<bool>() && First(r)["name"]!.GetValue<string>() == "ok");
+        r = await RunChecks("proj", new { type = "command", name = "fail" });
+        Check("失敗的指令回報結束代碼與輸出", r["ok"]!.GetValue<bool>() && !r["result"]!["passed"]!.GetValue<bool>() && First(r)["exitCode"]!.GetValue<int>() == 3 && First(r)["output"]!.GetValue<string>().Contains("before") && First(r)["output"]!.GetValue<string>().Contains("boom"));
+        r = await RunChecks("proj", new { type = "command", name = "where" });
+        Check("工作目錄是設定的子資料夾", First(r)["output"]!.GetValue<string>().Trim() == "App");
+        r = await RunChecks("proj", new { type = "command", name = "script" });
+        Check("資料夾裡的批次檔", First(r)["passed"]!.GetValue<bool>() && First(r)["output"]!.GetValue<string>().Contains("said \"two words\""));
+        r = await RunChecks("proj", new { type = "command", name = "spaced" });
+        Check("路徑有空白的批次檔", First(r)["passed"]!.GetValue<bool>() && First(r)["output"]!.GetValue<string>().Contains("said \"plain\""));
+        r = await RunChecks("proj", new { type = "command", name = "unsafe" });
+        Check("批次檔的危險參數不會執行", !First(r)["passed"]!.GetValue<bool>() && !(First(r)["output"]?.GetValue<string>() ?? "").Contains("INJECTED") && First(r)["message"]!.GetValue<string>().Contains("批次檔"));
+        r = await RunChecks("proj", new { type = "command", name = "missing" });
+        Check("找不到執行檔", !First(r)["passed"]!.GetValue<bool>() && First(r)["message"]!.GetValue<string>().Contains("找不到"));
+        r = await RunChecks("proj", new { type = "command", name = "dotnet-build" });
+        Check("內建檢查不會執行資料夾裡同名的 dotnet.cmd", !(First(r)["output"]?.GetValue<string>() ?? "").Contains("HIJACKED"));
+        r = await RunChecks("proj", new { type = "command", name = "noisy" });
+        var noisy = First(r)["output"]!.GetValue<string>();
+        Check("輸出太長時截斷並保留結尾", First(r)["outputTruncated"]!.GetValue<bool>() && noisy.Contains("noisy-line-3000") && noisy.Contains("noisy-line-1\n") && noisy.Contains("省略") && noisy.Length < 2200);
+        r = await RunChecks("proj", new { type = "command", name = "fail" }, new { type = "command", name = "ok" });
+        Check("前面失敗後面就不執行", r["result"]!["results"]!.AsArray().Count == 2 && r["result"]!["results"]![1]!["skipped"]!.GetValue<bool>());
+        r = await checkService.DispatchAsync(JsonSerializer.SerializeToElement(new { id = "c", op = "check", root = "proj", stopOnFailure = false, checks = new object[] { new { type = "command", name = "fail" }, new { type = "command", name = "ok" } } }), CancellationToken.None);
+        Check("stopOnFailure=false 會繼續", r["result"]!["results"]![1]!["passed"]!.GetValue<bool>() && !r["result"]!["passed"]!.GetValue<bool>());
+
+        var pingBefore = Process.GetProcessesByName("PING").Select(p => p.Id).ToHashSet();
+        var slowWatch = Stopwatch.StartNew();
+        var slowTask = RunChecks("proj", new { type = "command", name = "slow" });
+        await Task.Delay(1500);
+        var pingDuring = Process.GetProcessesByName("PING").Select(p => p.Id).Where(id => !pingBefore.Contains(id)).ToList();
+        var busy = await RunChecks("proj", new { type = "command", name = "ok" });
+        Check("同一個資料夾同時只跑一組", busy["code"]?.GetValue<string>() == "busy");
+        r = await slowTask;
+        Check("逾時會中止", First(r)["timedOut"]!.GetValue<bool>() && !First(r)["passed"]!.GetValue<bool>() && First(r)["exitCode"] is null && slowWatch.Elapsed < TimeSpan.FromSeconds(20) && First(r)["output"]!.GetValue<string>().Contains("127.0.0.1"));
+        await Task.Delay(500);
+        var pingAfter = Process.GetProcessesByName("PING").Select(p => p.Id).ToHashSet();
+        Check("逾時後子程序（ping）也被結束", pingDuring.Count > 0 && !pingDuring.Any(pingAfter.Contains));
+
+        using (var cancel = new CancellationTokenSource())
+        {
+            var cancelWatch = Stopwatch.StartNew();
+            var canceling = checkService.DispatchAsync(JsonSerializer.SerializeToElement(new { id = "c", op = "check", root = "proj", checks = new[] { new { type = "command", name = "slow" } } }), cancel.Token);
+            await Task.Delay(1000);
+            cancel.Cancel();
+            r = await canceling;
+            Check("取消會立刻中止", r["code"]?.GetValue<string>() == "canceled" && cancelWatch.Elapsed < TimeSpan.FromSeconds(4.5));
+        }
+        r = await RunChecks("proj", new { type = "command", name = "ok" });
+        Check("中止之後可以再跑", r["ok"]!.GetValue<bool>());
+        Check("每次檢查都有紀錄（包含被拒絕的）", checkLog.Any(l => l.Contains("command:fail") && l.Contains("沒有通過")) && checkLog.Any(l => l.Contains("被拒絕（forbidden）")) && checkLog.Any(l => l.Contains("已取消")));
+
+        var described = await checkService.DispatchAsync(JsonSerializer.SerializeToElement(new { id = "d", op = "checks", root = "proj" }), CancellationToken.None);
+        var describedNames = described["result"]!["commands"]!.AsArray().Select(c => c!["name"]!.GetValue<string>()).ToList();
+        Check("列出可用的檢查", described["result"]!["allowRun"]!.GetValue<bool>() && describedNames.Contains("ok") && describedNames.Contains("dotnet-build") && describedNames.Contains("npm-test"));
+        described = await checkService.DispatchAsync(JsonSerializer.SerializeToElement(new { id = "d", op = "checks", root = "locked" }), CancellationToken.None);
+        Check("沒有 allow-run 時不列出指令", !described["result"]!["allowRun"]!.GetValue<bool>() && described["result"]!["commands"]!.AsArray().Count == 0);
+
+        // ---- 網址檢查：用本機的小型 HTTP 伺服器 ----
+        Console.WriteLine("網址檢查");
+        using var web = new MiniHttpServer();
+        var baseUrl = $"http://127.0.0.1:{web.Port}";
+        r = await RunChecks("proj", new { type = "http", url = baseUrl + "/ok" });
+        Check("網址檢查成功", First(r)["passed"]!.GetValue<bool>() && First(r)["status"]!.GetValue<int>() == 200 && First(r)["body"]!.GetValue<string>().Contains("hello world"));
+        r = await RunChecks("proj", new { type = "http", url = $"http://localhost:{web.Port}/ok", expectStatus = 200, expectContains = "hello" });
+        Check("狀態碼與內容都符合", First(r)["passed"]!.GetValue<bool>());
+        r = await RunChecks("proj", new { type = "http", url = baseUrl + "/ok", expectStatus = 201 });
+        Check("狀態碼不符", !First(r)["passed"]!.GetValue<bool>() && First(r)["message"]!.GetValue<string>().Contains("預期 201") && First(r)["status"]!.GetValue<int>() == 200);
+        r = await RunChecks("proj", new { type = "http", url = baseUrl + "/ok", expectContains = "not there" });
+        Check("內容不符", !First(r)["passed"]!.GetValue<bool>() && First(r)["message"]!.GetValue<string>().Contains("沒有包含"));
+        r = await RunChecks("proj", new { type = "http", url = baseUrl + "/error" });
+        Check("500 算失敗並回傳內容", !First(r)["passed"]!.GetValue<bool>() && First(r)["status"]!.GetValue<int>() == 500 && First(r)["body"]!.GetValue<string>().Contains("stack trace here"));
+        r = await RunChecks("proj", new { type = "http", url = baseUrl + "/error", expectStatus = 500 });
+        Check("預期 500 時算通過", First(r)["passed"]!.GetValue<bool>());
+        r = await RunChecks("proj", new { type = "http", url = baseUrl + "/echo", method = "POST", body = "{\"name\":\"測試\"}" });
+        Check("POST 與 JSON 內容", First(r)["passed"]!.GetValue<bool>() && First(r)["body"]!.GetValue<string>().Contains("POST") && First(r)["body"]!.GetValue<string>().Contains("{\"name\":\"測試\"}") && First(r)["body"]!.GetValue<string>().Contains("application/json"));
+        r = await RunChecks("proj", new { type = "http", url = baseUrl + "/redirect-in" });
+        Check("跟隨本機內的轉址", First(r)["passed"]!.GetValue<bool>() && First(r)["redirects"]!.GetValue<int>() == 1 && First(r)["finalUrl"]!.GetValue<string>().EndsWith("/ok"));
+        r = await RunChecks("proj", new { type = "http", url = baseUrl + "/redirect-out" });
+        Check("不跟到清單外的主機", !First(r)["passed"]!.GetValue<bool>() && First(r)["redirectBlocked"]!.GetValue<string>() == "http://192.168.1.1" && First(r)["status"]!.GetValue<int>() == 302 && !web.Paths.Contains("/secret"));
+        r = await RunChecks("proj", new { type = "http", url = baseUrl + "/big" });
+        Check("回應只取開頭", First(r)["bodyTruncated"]!.GetValue<bool>() && First(r)["body"]!.GetValue<string>().Length <= 2000);
+        r = await RunChecks("proj", new { type = "http", url = "http://192.168.1.1/admin" });
+        Check("不在允許清單的主機被拒絕", r["code"]?.GetValue<string>() == "forbidden" && r["error"]!.GetValue<string>().Contains("allow-host"));
+        r = await RunChecks("proj", new { type = "http", url = "http://example.com/" });
+        Check("外部主機被拒絕", r["code"]?.GetValue<string>() == "forbidden");
+        r = await RunChecks("proj", new { type = "http", url = "file:///C:/Windows/win.ini" });
+        Check("不是 http 的網址被拒絕", r["code"]?.GetValue<string>() == "bad_request");
+        r = await RunChecks("proj", new { type = "http", url = baseUrl + "/ok", method = "TRACE" });
+        Check("不支援的方法被拒絕", r["code"]?.GetValue<string>() == "bad_request");
+        r = await RunChecks("proj", new { type = "http", url = baseUrl + "/ok", headers = new { Host = "evil.test" } });
+        Check("不能指定 Host 標頭", r["code"]?.GetValue<string>() == "bad_request");
+        r = await RunChecks("locked", new { type = "http", url = baseUrl + "/ok" });
+        Check("網址檢查不需要 allow-run", First(r)["passed"]!.GetValue<bool>());
+        Check("網址檢查的請求帶有標記標頭", web.Markers.TryGetValue("/ok", out var okMarker) && okMarker == "http");
+        r = await RunChecks("proj", new { type = "http", url = baseUrl + "/ok", headers = new Dictionary<string, string> { ["x-ailocalsync-check"] = "" } });
+        Check("網頁不能改掉標記標頭", r["code"]?.GetValue<string>() == "bad_request");
+        web.Stop();
+        r = await RunChecks("proj", new { type = "http", url = baseUrl + "/ok", timeoutSeconds = 3 });
+        Check("連不上時回報失敗而不是丟例外", r["ok"]!.GetValue<bool>() && !First(r)["passed"]!.GetValue<bool>() && First(r)["message"]!.GetValue<string>().Contains("連線失敗"));
+        Check("網址檢查有紀錄", checkLog.Any(l => l.Contains("http:") && l.Contains("/ok")));
+
+        // ---- 頁面檢查：需要 Edge 或 Chrome ----
+        Console.WriteLine("頁面檢查");
+        File.WriteAllText(Path.Combine(proj, "good.html"), "<!doctype html><html><head><meta charset=utf-8><title>正常的頁面</title><script src=\"ok.js\"></script></head><body><p id=p>載入中</p><script>document.getElementById('p').textContent = '完成 ' + window.fromScript;</script></body></html>");
+        File.WriteAllText(Path.Combine(proj, "ok.js"), "window.fromScript = 42;");
+        File.WriteAllText(Path.Combine(proj, "throws.html"), "<!doctype html><html><head><title>t</title></head><body><script>\nfunction start() { undefinedFunctionCall(); }\nstart();\n</script><script>console.error('手動記錄的錯誤', 123);</script></body></html>");
+        File.WriteAllText(Path.Combine(proj, "missing.html"), "<!doctype html><html><head><title>m</title><link rel=stylesheet href=\"no-such.css\"><script src=\"no-such.js\"></script></head><body>x</body></html>");
+        File.WriteAllText(Path.Combine(proj, "outside.html"), $"<!doctype html><html><body><img src=\"{new Uri(Path.Combine(plain, "package.json")).AbsoluteUri}\"><img src=\"http://192.168.1.1/x.png\"><script>alert('hi'); setTimeout(() => {{ throw new Error('稍後才發生'); }}, 300);</script></body></html>");
+        File.WriteAllText(Path.Combine(proj, "reject.html"), "<!doctype html><html><body><script>Promise.reject(new Error('沒有處理的 promise')); console.warn('只是警告');</script></body></html>");
+        File.WriteAllText(Path.Combine(proj, "notes.txt"), "x");
+        r = await RunChecks("proj", new { type = "page", path = "../plain/x.html" });
+        Check("頁面路徑不能在資料夾外面", r["code"]?.GetValue<string>() == "forbidden");
+        r = await RunChecks("proj", new { type = "page", path = "nope.html" });
+        Check("頁面不存在", r["code"]?.GetValue<string>() == "not_found");
+        r = await RunChecks("proj", new { type = "page", path = "notes.txt" });
+        Check("只能開 HTML", r["code"]?.GetValue<string>() == "unsupported");
+        r = await RunChecks("proj", new { type = "page", url = "http://192.168.1.1/" });
+        Check("頁面網址也要在允許清單", r["code"]?.GetValue<string>() == "forbidden");
+        r = await RunChecks("proj", new { type = "page", path = "good.html", url = "http://localhost/" });
+        Check("path 和 url 只能擇一", r["code"]?.GetValue<string>() == "bad_request");
+        var noBrowser = new CheckService(checkFolders, checkGuard, new HostPolicy(), new CheckOptions { BrowserPath = Path.Combine(checkTemp, "no-browser.exe") }, _ => { });
+        r = await noBrowser.DispatchAsync(JsonSerializer.SerializeToElement(new { id = "c", op = "check", root = "proj", checks = new[] { new { type = "page", path = "good.html" } } }), CancellationToken.None);
+        Check("找不到瀏覽器時回明確的錯誤", r["code"]?.GetValue<string>() == "no_browser");
+
+        if (Environment.GetEnvironmentVariable("AILOCALSYNC_SKIP_BROWSER_TESTS") == "1") skippedNotes.Add("AILOCALSYNC_SKIP_BROWSER_TESTS=1，沒有用瀏覽器實際開頁面");
+        else if (PageChecker.FindBrowser(null) is null) skippedNotes.Add("這台電腦沒有 Edge 或 Chrome，沒有用瀏覽器實際開頁面");
+        else
+        {
+            var profilesBefore = Directory.GetDirectories(Path.GetTempPath(), "ailocalsync-page-*").Length;
+            r = await RunChecks("proj", new { type = "page", path = "good.html", waitSeconds = 1 });
+            var page = First(r);
+            Check($"正常的頁面通過（{page["message"]}）", page["passed"]!.GetValue<bool>() && page["title"]!.GetValue<string>() == "正常的頁面" && page["bodyText"]!.GetValue<string>().Contains("完成 42") && page["exceptions"]!.AsArray().Count == 0 && page["failedRequests"]!.AsArray().Count == 0);
+            r = await RunChecks("proj", new { type = "page", path = "throws.html", waitSeconds = 1 });
+            page = First(r);
+            var thrown = page["exceptions"]!.AsArray();
+            Check($"回報沒有被捕捉的例外（{page["message"]}）", !page["passed"]!.GetValue<bool>() && thrown.Count == 1 && thrown[0]!["message"]!.GetValue<string>().Contains("undefinedFunctionCall is not defined") && thrown[0]!["url"]!.GetValue<string>() == "throws.html" && !thrown[0]!["message"]!.GetValue<string>().Contains("file://") && thrown[0]!["line"]!.GetValue<int>() == 2);
+            Check("回報 console.error", page["consoleErrors"]!.AsArray().Any(e => e!["message"]!.GetValue<string>() == "手動記錄的錯誤 123"));
+            r = await RunChecks("proj", new { type = "page", path = "missing.html", waitSeconds = 1 });
+            page = First(r);
+            var failedUrls = page["failedRequests"]!.AsArray().Select(f => f!["url"]!.GetValue<string>()).ToList();
+            Check($"回報載入失敗的檔案（{page["message"]}）", !page["passed"]!.GetValue<bool>() && failedUrls.Contains("no-such.js") && failedUrls.Contains("no-such.css") && page["failedRequests"]![0]!["error"]!.GetValue<string>().Contains("ERR_FILE_NOT_FOUND"));
+            r = await RunChecks("proj", new { type = "page", path = "outside.html", waitSeconds = 1 });
+            page = First(r);
+            var blockedUrls = page["blockedRequests"]!.AsArray().Select(f => f!["url"]!.GetValue<string>()).ToList();
+            Check($"擋下資料夾外的檔案與內部網路位址（{page["message"]}）", !page["passed"]!.GetValue<bool>() && blockedUrls.Any(u => u.EndsWith("plain/package.json")) && blockedUrls.Any(u => u.StartsWith("http://192.168.1.1/")));
+            Check("alert 不會卡住，之後的例外也收得到", page["dialogs"]!.AsArray().Count == 1 && page["exceptions"]!.AsArray().Any(e => e!["message"]!.GetValue<string>().Contains("稍後才發生")));
+
+            r = await RunChecks("proj", new { type = "page", path = "reject.html", waitSeconds = 1 });
+            page = First(r);
+            Check($"回報沒有處理的 promise rejection；警告只算數量（{page["message"]}）", !page["passed"]!.GetValue<bool>() && page["exceptions"]!.AsArray().Any(e => e!["message"]!.GetValue<string>().Contains("沒有處理的 promise")) && page["consoleWarnings"]!.GetValue<int>() == 1 && page["consoleErrors"]!.AsArray().Count == 0);
+            using var pageWeb = new MiniHttpServer();
+            r = await RunChecks("proj", new { type = "page", url = $"http://127.0.0.1:{pageWeb.Port}/page", waitSeconds = 1 });
+            page = First(r);
+            Check($"開本機伺服器上的頁面，回報 404 的資源（{page["message"]}）", !page["passed"]!.GetValue<bool>() && page["title"]!.GetValue<string>() == "served POST" && page["failedRequests"]!.AsArray().Any(f => f!["url"]!.GetValue<string>().EndsWith("/missing.js") && f["status"]!.GetValue<int>() == 404));
+            Check($"頁面發到本機的請求都帶有標記標頭，頁面自己偽造不了（{string.Join(", ", pageWeb.Markers.Select(m => m.Key + "=" + m.Value))}）", pageWeb.Markers.Count >= 3 && pageWeb.Markers.All(m => m.Value == "page"));
+            await Task.Delay(500);
+            Check("瀏覽器的暫存設定檔資料夾都清掉了", Directory.GetDirectories(Path.GetTempPath(), "ailocalsync-page-*").Length <= profilesBefore);
+            Check("頁面檢查有紀錄", checkLog.Any(l => l.Contains("page:") && l.Contains("throws.html")));
+        }
+    }
+    else skippedNotes.Add("不是 Windows，沒有測實際執行指令、網址與頁面檢查");
+}
+finally
+{
+    for (var i = 0; i < 5 && Directory.Exists(checkTemp); i++)
+        try { Directory.Delete(checkTemp, true); } catch { await Task.Delay(300); }
+}
+
 Console.WriteLine();
 foreach (var note in skippedNotes) Console.WriteLine("略過：" + note);
 Console.WriteLine($"通過 {passed}，失敗 {failures.Count}");
@@ -288,4 +573,92 @@ static class Native
 {
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern int GetShortPathName(string longPath, StringBuilder shortPath, int size);
+}
+
+/// <summary>測試用的小型 HTTP 伺服器（只聽 127.0.0.1 的隨機埠）。</summary>
+sealed class MiniHttpServer : IDisposable
+{
+    private readonly System.Net.Sockets.TcpListener _listener = new(System.Net.IPAddress.Loopback, 0);
+    private readonly CancellationTokenSource _stop = new();
+    public int Port { get; }
+    public System.Collections.Concurrent.ConcurrentBag<string> Paths { get; } = [];
+    public System.Collections.Concurrent.ConcurrentDictionary<string, string> Markers { get; } = new();
+
+    public MiniHttpServer()
+    {
+        _listener.Start();
+        Port = ((System.Net.IPEndPoint)_listener.LocalEndpoint).Port;
+        _ = Task.Run(AcceptAsync);
+    }
+
+    private async Task AcceptAsync()
+    {
+        try
+        {
+            while (!_stop.IsCancellationRequested)
+            {
+                var client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                _ = Task.Run(() => HandleAsync(client));
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or System.Net.Sockets.SocketException or ObjectDisposedException) { }
+    }
+
+    private async Task HandleAsync(System.Net.Sockets.TcpClient client)
+    {
+        try
+        {
+            using (client)
+            {
+                var stream = client.GetStream();
+                var buffer = new byte[64 * 1024];
+                var total = 0;
+                var headerEnd = -1;
+                while (headerEnd < 0 && total < buffer.Length)
+                {
+                    var n = await stream.ReadAsync(buffer.AsMemory(total));
+                    if (n == 0) return;
+                    total += n;
+                    headerEnd = Encoding.ASCII.GetString(buffer, 0, total).IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                }
+                var head = Encoding.ASCII.GetString(buffer, 0, headerEnd);
+                var lines = head.Split("\r\n");
+                var parts = lines[0].Split(' ');
+                var (method, path) = (parts[0], parts[1]);
+                Paths.Add(path);
+                var marker = lines.Skip(1).Select(l => l.Split(':', 2)).Where(p => p[0].Equals("X-AiLocalSync-Check", StringComparison.OrdinalIgnoreCase)).Select(p => p[1].Trim()).FirstOrDefault() ?? "none";
+                Markers[path] = marker;
+                var length = lines.Skip(1).Select(l => l.Split(':', 2)).Where(p => p[0].Equals("Content-Length", StringComparison.OrdinalIgnoreCase)).Select(p => int.Parse(p[1].Trim())).FirstOrDefault();
+                var contentType = lines.Skip(1).Select(l => l.Split(':', 2)).Where(p => p[0].Equals("Content-Type", StringComparison.OrdinalIgnoreCase)).Select(p => p[1].Trim()).FirstOrDefault();
+                while (total < headerEnd + 4 + length) { var n = await stream.ReadAsync(buffer.AsMemory(total)); if (n == 0) break; total += n; }
+                var requestBody = Encoding.UTF8.GetString(buffer, headerEnd + 4, Math.Max(0, total - headerEnd - 4));
+
+                var (status, type, body, extra) = path switch
+                {
+                    "/ok" => (200, "text/plain; charset=utf-8", "hello world", ""),
+                    "/error" => (500, "text/plain; charset=utf-8", "boom: stack trace here", ""),
+                    "/echo" => (200, "text/plain; charset=utf-8", $"{method} {contentType} {requestBody}", ""),
+                    "/redirect-in" => (302, "text/plain", "", "Location: /ok\r\n"),
+                    "/redirect-out" => (302, "text/plain", "", "Location: http://192.168.1.1/secret\r\n"),
+                    "/big" => (200, "text/plain", new string('x', 50000), ""),
+                    "/page" => (200, "text/html; charset=utf-8", "<!doctype html><html><head><title>served</title><script src=\"/missing.js\"></script></head><body>ok<script>fetch('/echo', {method: 'POST', headers: {'X-AiLocalSync-Check': 'forged', 'Content-Type': 'application/json'}, body: '{}'}).then(r => r.text()).then(t => document.title = 'served ' + t.split(' ')[0]);</script></body></html>", ""),
+                    _ => (404, "text/plain", "not found", "")
+                };
+                var payload = Encoding.UTF8.GetBytes(body);
+                var header = Encoding.ASCII.GetBytes($"HTTP/1.1 {status} X\r\nContent-Type: {type}\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n{extra}\r\n");
+                await stream.WriteAsync(header);
+                await stream.WriteAsync(payload);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or ObjectDisposedException or IndexOutOfRangeException or FormatException) { }
+    }
+
+    public void Stop()
+    {
+        if (_stop.IsCancellationRequested) return;
+        _stop.Cancel();
+        _listener.Stop();
+    }
+
+    public void Dispose() => Stop();
 }

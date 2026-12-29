@@ -19,6 +19,9 @@ public static partial class SyncEndpoints
 {
     private const int MaxMessageBytes = 8 * 1024 * 1024;
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(30);
+    // 檢查（建置、測試、開頁面）可能跑好幾分鐘。工具端整個請求最多 15 分鐘，這裡多等一分鐘讓結果送得回來
+    private static readonly TimeSpan CheckTimeout = TimeSpan.FromMinutes(16);
+    private const int MaxCheckRequestBytes = 1024 * 1024;
 
     public static void MapSyncEndpoints(this WebApplication app)
     {
@@ -73,9 +76,37 @@ public static partial class SyncEndpoints
             log.Write($"{ctx.Connection.RemoteIpAddress} SYNC-WRITE device={Printable(id)} {Printable(request["root"]?.ToString())}:{Printable(request["path"]?.ToString())} {(result as IStatusCodeHttpResult)?.StatusCode ?? 200}");
             return result;
         });
+
+        // 這個資料夾可以做哪些檢查（名稱由工具端的設定決定）
+        group.MapGet("/devices/{id}/checks", (string id, string? root, HttpContext ctx, SyncHub hub, GatewayOptions options) =>
+            Forward(ctx, hub, options, id, new JsonObject { ["op"] = "checks", ["root"] = root }));
+
+        // 執行檢查：指令只能用名稱指定；能跑什麼、能連哪些主機全部由工具端決定，閘道只轉送
+        group.MapPost("/devices/{id}/check", async (string id, HttpContext ctx, SyncHub hub, GatewayOptions options, RequestLog log) =>
+        {
+            if (SyncCaller.From(ctx, options) is null) return Denied();
+            JsonObject? body;
+            try
+            {
+                if (ctx.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit) limit.MaxRequestBodySize = MaxCheckRequestBytes;
+                body = await JsonSerializer.DeserializeAsync<JsonObject>(ctx.Request.Body, cancellationToken: ctx.RequestAborted);
+            }
+            catch (JsonException) { return Error(400, "bad_request", "請求內容不是正確的 JSON"); }
+            catch (BadHttpRequestException ex) { return Error(ex.StatusCode, "too_large", "請求內容太大"); }
+            if (body is null || body["checks"] is not JsonArray checks || checks.Count == 0) return Error(400, "bad_request", "缺少 checks（要執行的檢查清單）");
+
+            var request = new JsonObject { ["op"] = "check" };
+            foreach (var name in new[] { "root", "checks", "stopOnFailure" })
+                if (body[name] is { } value) request[name] = value.DeepClone();
+            var result = await Forward(ctx, hub, options, id, request, CheckTimeout);
+            // 會在使用者電腦上執行程式或發出請求：閘道紀錄留下誰、哪台、哪個資料夾、哪幾種檢查（不記內容）
+            var kinds = string.Join(",", checks.Select(c => Printable((c as JsonObject)?["type"]?.ToString())).Take(10));
+            log.Write($"{ctx.Connection.RemoteIpAddress} SYNC-CHECK device={Printable(id)} {Printable(request["root"]?.ToString())} [{kinds}] {(result as IStatusCodeHttpResult)?.StatusCode ?? 200}");
+            return result;
+        });
     }
 
-    private static async Task<IResult> Forward(HttpContext ctx, SyncHub hub, GatewayOptions options, string id, JsonObject request)
+    private static async Task<IResult> Forward(HttpContext ctx, SyncHub hub, GatewayOptions options, string id, JsonObject request, TimeSpan? timeout = null)
     {
         if (SyncCaller.From(ctx, options) is not { } caller) return Denied();
         if (request["root"] is null) return Error(400, "bad_request", "缺少 root（資料夾名稱）");
@@ -83,7 +114,7 @@ public static partial class SyncEndpoints
         if (hub.Find(caller, id) is not { } device) return Error(404, "device_not_found", "找不到這台裝置，可能已經離線");
 
         JsonElement reply;
-        try { reply = await device.RequestAsync(request, RequestTimeout, ctx.RequestAborted); }
+        try { reply = await device.RequestAsync(request, timeout ?? RequestTimeout, ctx.RequestAborted); }
         catch (TimeoutException) { return Error(504, "timeout", "裝置沒有在時間內回應"); }
         catch (SyncBusyException) { return Error(503, "busy", "裝置正在處理太多請求，請稍後再試"); }
         catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException or InvalidOperationException or IOException)
@@ -102,6 +133,9 @@ public static partial class SyncEndpoints
             "conflict" => 409,
             "too_large" => 413,
             "unsupported" => 415,
+            "busy" => 503,
+            "no_browser" => 501,
+            "canceled" => 499,
             _ => 502
         };
         return Error(status, code, message);
@@ -230,7 +264,7 @@ public sealed class SyncHub(RequestLog log)
     }
 }
 
-public sealed record SyncFolder(string Name, bool Writable);
+public sealed record SyncFolder(string Name, bool Writable, bool AllowRun);
 
 public sealed class SyncDevice
 {
@@ -250,6 +284,8 @@ public sealed class SyncDevice
     public SyncFolder[] Folders { get; }
     public long MaxFileBytes { get; }
     public int MaxListEntries { get; }
+    /// <summary>工具支援的額外操作（例如 check）；舊版工具沒有送就是空的。</summary>
+    public string[] Features { get; private init; } = [];
 
     private SyncDevice(WebSocket ws, string id, string name, string owner, string remoteIp, string? version, SyncFolder[] folders, long maxFileBytes, int maxListEntries)
     {
@@ -264,7 +300,8 @@ public sealed class SyncDevice
         owner = Owner,
         version = Version,
         connectedAt = ConnectedAt.ToString("o"),
-        folders = Folders.Select(f => new { name = f.Name, writable = f.Writable }).ToArray(),
+        folders = Folders.Select(f => new { name = f.Name, writable = f.Writable, allowRun = f.AllowRun }).ToArray(),
+        features = Features,
         limits = new { maxFileBytes = MaxFileBytes, maxListEntries = MaxListEntries }
     };
 
@@ -279,14 +316,18 @@ public sealed class SyncDevice
         if (hello.TryGetProperty("folders", out var list) && list.ValueKind == JsonValueKind.Array)
             foreach (var f in list.EnumerateArray().Take(32))
                 if (f.ValueKind == JsonValueKind.Object && Clean(Str(f, "name"), 40) is { } folderName)
-                    folders.Add(new SyncFolder(folderName, f.TryGetProperty("writable", out var w) && w.ValueKind == JsonValueKind.True));
+                    folders.Add(new SyncFolder(folderName, f.TryGetProperty("writable", out var w) && w.ValueKind == JsonValueKind.True,
+                        f.TryGetProperty("allowRun", out var r) && r.ValueKind == JsonValueKind.True));
         long maxFile = 0; var maxList = 0;
         if (hello.TryGetProperty("limits", out var limits) && limits.ValueKind == JsonValueKind.Object)
         {
             if (limits.TryGetProperty("maxFileBytes", out var a) && a.TryGetInt64(out var av)) maxFile = av;
             if (limits.TryGetProperty("maxListEntries", out var b) && b.TryGetInt32(out var bv)) maxList = bv;
         }
-        return new SyncDevice(ws, id, name, owner, remoteIp, Clean(Str(hello, "version"), 20), folders.ToArray(), maxFile, maxList);
+        var features = hello.TryGetProperty("features", out var fl) && fl.ValueKind == JsonValueKind.Array
+            ? fl.EnumerateArray().Take(16).Select(x => x.ValueKind == JsonValueKind.String ? Clean(x.GetString(), 20) : null).Where(x => x is not null).Select(x => x!).ToArray()
+            : [];
+        return new SyncDevice(ws, id, name, owner, remoteIp, Clean(Str(hello, "version"), 20), folders.ToArray(), maxFile, maxList) { Features = features };
     }
 
     public async Task<JsonElement> RequestAsync(JsonObject request, TimeSpan timeout, CancellationToken ct)
@@ -300,6 +341,17 @@ public sealed class SyncDevice
         {
             await SendAsync(request, ct);
             return await tcs.Task.WaitAsync(timeout, ct);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException && request["op"]?.ToString() == "check")
+        {
+            // 網頁中止了請求（或等太久）：通知工具把還在跑的檢查停掉，不要讓指令在使用者電腦上白跑
+            try
+            {
+                using var notify = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                await SendAsync(new JsonObject { ["type"] = "cancel", ["id"] = id }, notify.Token);
+            }
+            catch (Exception inner) when (inner is WebSocketException or OperationCanceledException or ObjectDisposedException or IOException or InvalidOperationException) { /* 工具已經離線 */ }
+            throw;
         }
         finally { _pending.TryRemove(id, out _); }
     }
