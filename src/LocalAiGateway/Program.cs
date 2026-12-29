@@ -25,6 +25,7 @@ builder.Services.AddSingleton(new RequestLog(Path.Combine(AppContext.BaseDirecto
 builder.Services.AddSingleton<AuthGuard>();
 builder.Services.AddSingleton<PowerControl>();
 builder.Services.AddSingleton<WebTools>();
+builder.Services.AddSingleton<SyncHub>(); // 資料夾連線（tools/AiLocalSync）
 // 聯網搜尋專用：只允許連到公開網路位址，避免被拿來存取區網或本機服務（SSRF）
 builder.Services.AddHttpClient("web", c =>
 {
@@ -206,6 +207,7 @@ app.MapPost("/gateway/web/fetch", async (WebFetchRequest req, WebTools web, Canc
 app.MapCatalogEndpoints();
 app.MapTravelEndpoints();
 app.MapStatsEndpoints();
+app.MapSyncEndpoints();
 
 // 反向代理到 Ollama：/v1/*（OpenAI 相容）與 /api/*（Ollama 原生）
 app.Map("/v1/{**rest}", Proxy);

@@ -177,6 +177,7 @@
    | Git | 由伺服器 clone（見階段 4） |
 
 5. **同步工具 `tools/AiLocalSync`**（Windows，.NET 單一執行檔）
+   - 第一版已經做了「即時讀寫文字檔」（工具主動連到閘道，網頁經 `/gateway/sync/*` 讀寫開放的資料夾），見 [SYNC.md](SYNC.md)。下面是還沒做的同步上傳功能。
    - 設定要同步的資料夾，以及類型是影片還是程式碼。
    - 只傳新增或變更的檔案，使用分塊續傳 API。可以交給工作排程器定時執行。
    - 程式碼依 `.gitignore` 排除檔案，另外固定排除 bin、obj、node_modules、.git、.env、*.pfx 等。

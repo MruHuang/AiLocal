@@ -31,6 +31,8 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 | `tests/stats-core.test.mjs`、`tests/stats-api.test.mjs` | 統計引擎與統計 API 的單元測試（不需套件） |
 | `scripts/setup-vscode.ps1` | 依伺服器 `/api/show` 的 capabilities 與 num_ctx 寫入 VS Code Custom Endpoint（AiLocal 群組）與 Continue 設定 |
 | `scripts/new-project.ps1` | 專案開發模式的專案產生器；`AGENTS.md` 與 `project-dev.agent.md` 的提示詞在這個檔案裡 |
+| `src/LocalAiGateway/SyncEndpoints.cs` | 資料夾連線：`/gateway/sync/*`，把網頁的讀寫請求轉給使用者電腦上的 AiLocalSync（WebSocket）；裝置依 API Key 隔離 |
+| `tools/AiLocalSync`、`tests/AiLocalSync.Tests` | 在使用者電腦執行的工具（開放指定資料夾給網頁讀寫）與它的測試；路徑檢查在 `PathGuard.cs`。說明見 `docs/SYNC.md` |
 | `docs/ROADMAP.md` | 接下來的功能規劃與順序（階段 0～5、專案開發模式）、伺服器硬體與模型分工 |
 
 ## 開發慣例
@@ -86,6 +88,8 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 ```powershell
 dotnet build src/LocalAiGateway -c Release
 dotnet build samples/csharp -c Release
+dotnet build tools/AiLocalSync -c Release
+dotnet run --project tests/AiLocalSync.Tests -c Release
 node tests/stats-core.test.mjs
 node tests/stats-api.test.mjs
 Get-ChildItem src/LocalAiGateway/wwwroot -Filter *.js | ForEach-Object { node --check $_.FullName }

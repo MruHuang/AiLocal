@@ -15,6 +15,11 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Build gateway
         run: dotnet build src/LocalAiGateway -c Release
+      - name: Build and test AiLocalSync
+        run: |
+          dotnet build tools/AiLocalSync -c Release
+          dotnet run --project tests/AiLocalSync.Tests -c Release
+          if ($LASTEXITCODE) { throw 'AiLocalSync tests failed' }
       - name: Build C# sample
         run: dotnet build samples/csharp -c Release
       - uses: actions/setup-node@v4
