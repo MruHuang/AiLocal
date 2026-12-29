@@ -604,7 +604,6 @@ function autoStep(state, els, chat, reply) {
   var controller = new AbortController();
   state.controller = controller;
   els.btnStop.hidden = false;
-  setTimeout(refreshActivity, 800); // 開了禮讓排隊時，馬上顯示「排隊中」
   els.btnSend.disabled = true;
   els.statusText.textContent = '🤖 自主模式：寫回並檢查中…';
   function release() {
@@ -748,6 +747,7 @@ function sendMessage(state, els, refresh) {
   var controller = new AbortController();
   state.controller = controller;
   els.btnStop.hidden = false;
+  setTimeout(refreshActivity, 800); // 開了禮讓排隊時，馬上顯示「排隊中」
   els.btnSend.disabled = true;
   var started = Date.now();
   var pending = false;
