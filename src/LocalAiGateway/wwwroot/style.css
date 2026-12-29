@@ -85,6 +85,9 @@ body {
   border-left: 3px solid #d29922; background: var(--user-bg); border-radius: 0 6px 6px 0;
 }
 .activity-hint.conflict { border-left-color: var(--danger); }
+.activity-hint label.check { margin-left: 10px; }
+dialog label.check { flex-direction: row; white-space: normal; }
+dialog label.check input { width: auto; }
 @media (max-width: 720px) {
   .nav-activity .label, .nav-activity .count { display: none; }
   .app-nav .nav-activity { padding: 6px 8px; }

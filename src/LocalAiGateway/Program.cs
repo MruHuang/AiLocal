@@ -221,11 +221,21 @@ app.Run();
 static async Task Proxy(HttpContext ctx, IHttpClientFactory factory)
 {
     // 會讓模型運算的請求記進 ActivityTracker，結束（或用戶端中斷）時自動移除
-    using var activity = ActivityTracker.KindOf(ctx.Request) is { } kind
-        ? ctx.RequestServices.GetRequiredService<ActivityTracker>().Begin(
-            ActivityTracker.OwnerOf(ctx, ctx.RequestServices.GetRequiredService<GatewayOptions>()),
-            await ActivityTracker.PeekModelAsync(ctx.Request, ctx.RequestAborted), kind)
-        : null;
+    IDisposable? activity = null;
+    if (ActivityTracker.KindOf(ctx.Request) is { } kind)
+    {
+        var tracker = ctx.RequestServices.GetRequiredService<ActivityTracker>();
+        var owner = ActivityTracker.OwnerOf(ctx, ctx.RequestServices.GetRequiredService<GatewayOptions>());
+        var model = await ActivityTracker.PeekModelAsync(ctx.Request, ctx.RequestAborted);
+        if (kind == "chat" && model.Length > 0 && ActivityTracker.WantsQueue(ctx.Request))
+        {
+            // 使用者選了「禮讓排隊」：別人正在用不同的模型時，等對方結束才把請求送給 Ollama
+            try { activity = await tracker.BeginQueuedAsync(owner, model, kind, ctx.RequestAborted); }
+            catch (OperationCanceledException) { return; } // 等待中使用者按了停止
+        }
+        else activity = tracker.Begin(owner, model, kind);
+    }
+    using var activityScope = activity;
 
     var client = factory.CreateClient("ollama");
     var target = ctx.Request.Path.Value!.TrimStart('/') + ctx.Request.QueryString;

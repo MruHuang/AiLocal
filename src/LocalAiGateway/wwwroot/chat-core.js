@@ -467,16 +467,19 @@ export function alignToFolder(files, knownPaths) {
 
 /**
  * 依 /gateway/activity 的資料判斷目前的狀況。model 是這個使用者選的模型（可以不給）。
- * 回傳 { level, others, mine, spill, text, suggest }：
+ * 回傳 { level, others, mine, spill, text, suggest, waiting }：
  *   level   idle（沒人在用）、busy（有人在用，不衝突）、conflict（不同模型同時運作，或模型放不進顯示卡）
  *   others  其他人正在用的模型（不含向量模型：它很小，不會搶資源）
  *   spill   沒有整個放進顯示卡的已載入模型
  *   text    給使用者看的一句話（沒有要提醒的事就是空字串）
  *   suggest 建議改用的模型（別人正在用、而且和你選的不同時）
+ *   waiting 你自己正在排隊的請求（開了「禮讓排隊」，等別人的模型用完）：{ model, seconds }，沒有就是 null
+ * 排隊中的請求還沒有開始運算，不算在「正在使用」裡。
  */
 export function activityAdvice(data, model) {
   data = data || {};
-  var active = (data.active || []).filter(function (a) { return a.kind !== 'embed'; });
+  var queued = (data.active || []).filter(function (a) { return a.state === 'queued'; });
+  var active = (data.active || []).filter(function (a) { return a.kind !== 'embed' && a.state !== 'queued'; });
   function names(list) {
     var seen = [];
     list.forEach(function (a) { if (a.model && seen.indexOf(a.model) < 0) seen.push(a.model); });
@@ -488,7 +491,11 @@ export function activityAdvice(data, model) {
   var spill = (data.loaded || []).filter(function (m) { return m.sizeGB > 0 && m.gpuPercent < 100; })
     .map(function (m) { return m.name; });
   var different = model ? others.filter(function (n) { return n !== model; }) : [];
-  var result = { level: 'idle', others: others, mine: mine, spill: spill, text: '', suggest: '' };
+  var myWait = queued.filter(function (a) { return a.mine; })[0];
+  var result = {
+    level: 'idle', others: others, mine: mine, spill: spill, text: '', suggest: '',
+    waiting: myWait ? { model: myWait.model, seconds: myWait.seconds } : null
+  };
   if (data.paused) { result.text = 'AI 目前暫停中（遊戲模式）。'; return result; }
   if (active.length) result.level = 'busy';
   if (all.length > 1 || different.length) result.level = 'conflict';

@@ -6,7 +6,7 @@ import { activityAdvice } from './chat-core.js';
 var STORE_SETTINGS = 'ailocal.settings';
 
 export var DEFAULT_SETTINGS = {
-  server: '', apiKey: '', temperature: 0.2, customPrompt: '', model: '', preset: 'dotnet', think: false, web: false
+  server: '', apiKey: '', temperature: 0.2, customPrompt: '', model: '', preset: 'dotnet', think: false, web: false, queue: false
 };
 
 export var ROLE_LABELS = { main: '主力', 'coder-max': '最高品質', coder: '程式', general: '一般問答', reasoning: '推理' };
@@ -300,7 +300,8 @@ export function modelLabel(catalog, name) {
 function postChat(settings, payload, signal) {
   return fetch(apiUrl(settings, '/api/chat'), {
     method: 'POST',
-    headers: apiHeaders(settings),
+    // 禮讓排隊：別人正在用不同的模型時，閘道會先讓這個請求等著（ActivityTracker.QueueHeader）
+    headers: settings.queue ? Object.assign(apiHeaders(settings), { 'X-AiLocal-Queue': '1' }) : apiHeaders(settings),
     body: JSON.stringify(payload),
     signal: signal
   }).then(function (res) {
@@ -414,6 +415,9 @@ export function onActivity(fn) {
 
 export function latestActivity() { return activity.data; }
 
+/** 馬上再問一次（剛送出訊息時用，不必等下一個 5 秒）。 */
+export function refreshActivity() { if (activity.button) pollActivity(); }
+
 var KIND_LABELS = { chat: '對話', generate: '補完', embed: '向量' };
 
 function gpuText(gpu) {
@@ -431,7 +435,7 @@ function line(parent, className, text) {
 function renderActivity(data) {
   var btn = activity.button;
   var advice = activityAdvice(data);
-  var busy = (data.active || []).filter(function (a) { return a.kind !== 'embed'; });
+  var busy = (data.active || []).filter(function (a) { return a.kind !== 'embed' && a.state !== 'queued'; });
   var level = data.paused ? 'paused' : advice.level;
   btn.hidden = false;
   btn.className = 'btn small nav-activity ' + level;
@@ -479,7 +483,8 @@ function renderActivityPanel(data, advice) {
   if (!active.length) line(panel, 'note', '目前沒有人在使用。');
   active.forEach(function (a) {
     line(panel, a.mine ? 'activity-row mine' : 'activity-row',
-      (a.mine ? '你' : '其他使用者') + '：' + (a.model || '（未知模型）') + '　' + (KIND_LABELS[a.kind] || a.kind) + '　' + a.seconds + ' 秒');
+      (a.mine ? '你' : '其他使用者') + '：' + (a.model || '（未知模型）') + '　' + (KIND_LABELS[a.kind] || a.kind) + '　' +
+      (a.state === 'queued' ? '排隊中，已等 ' : '') + a.seconds + ' 秒');
   });
 
   line(panel, 'activity-head', '已載入的模型');

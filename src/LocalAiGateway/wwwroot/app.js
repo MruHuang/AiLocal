@@ -1,7 +1,7 @@
 import {
   loadJson, saveJson, loadSettings, saveSettings, apiUrl, apiHeaders, fetchJson, escapeHtml, renderMarkdown, splitThink,
   enhanceCode, copyText, loadCatalog, loadModelInfo, hasCap, isChatModel, pickModel, modelLabel, streamChat,
-  tokensPerSecond, markNav, onActivity, latestActivity
+  tokensPerSecond, markNav, onActivity, latestActivity, refreshActivity
 } from './common.js';
 import {
   codeFiles, chatFiles, mergeFiles, makeZip, estimateMessages, fitHistory, replyReserve, writableFiles, checkProblems,
@@ -146,7 +146,7 @@ function createState() {
 function getEls() {
   var ids = ['sidebar', 'btnNewChat', 'chatList', 'statusText', 'btnSettings', 'btnToggleSidebar', 'selModel',
     'selPreset', 'chkThink', 'thinkWrap', 'loadedInfo', 'messages', 'composer', 'activityHint', 'attachments', 'txtInput', 'fileInput', 'btnFolder', 'dirInput', 'autoWrap', 'chkAuto', 'txtExpect', 'txtCheckUrl',
-    'btnStop', 'btnSend', 'dlgSettings', 'settingsForm', 'setServer', 'setKey', 'setTemp', 'setCustomPrompt',
+    'btnStop', 'btnSend', 'dlgSettings', 'settingsForm', 'setServer', 'setKey', 'setTemp', 'setQueue', 'setCustomPrompt',
     'btnCancelSettings', 'powerBox', 'powerState', 'btnPower', 'btnUnload', 'chkWeb'];
   var els = {};
   ids.forEach(function (id) { els[id] = document.getElementById(id); });
@@ -460,16 +460,26 @@ function refreshLoaded(state, els) {
  * 別人正在用模型時，在輸入框上方提醒：用的是不同模型（會互搶顯示卡）就建議改用同一個，同一個模型則說明要排隊。
  * 起因是兩個人同時用不同模型，兩邊都跑不動而看不出原因（2026-12-29）。
  */
-function renderActivityHint(els, data) {
+function renderActivityHint(state, els, data) {
   var box = els.activityHint;
   var model = els.selModel.value;
   var advice = data && model ? activityAdvice(data, model) : null;
-  var show = advice && !data.paused && advice.text && advice.others.length;
+  var show = advice && !data.paused && (advice.waiting || (advice.text && advice.others.length));
   box.hidden = !show;
   box.textContent = '';
   if (!show) return;
+  if (advice.waiting) {
+    // 自己開了「禮讓排隊」，這則訊息正在等別人的模型用完
+    box.className = 'activity-hint';
+    box.appendChild(document.createTextNode('⏳ 排隊中：等其他使用者的 ' + (advice.others.join('、') || '模型') +
+      ' 用完才會開始（已等 ' + advice.waiting.seconds + ' 秒）。不想等可以按「停止」。'));
+    return;
+  }
   box.className = 'activity-hint ' + advice.level;
-  box.appendChild(document.createTextNode((advice.level === 'conflict' ? '⚠ ' : '⏳ ') + advice.text));
+  var queueing = advice.suggest && state.settings.queue;
+  box.appendChild(document.createTextNode(queueing
+    ? '⏳ 另一位使用者正在使用 ' + advice.suggest + '。你開了「禮讓排隊」：現在送出的話，會等對方結束才開始。'
+    : (advice.level === 'conflict' ? '⚠ ' : '⏳ ') + advice.text));
   var canSwitch = advice.suggest && Array.prototype.some.call(els.selModel.options, function (o) { return o.value === advice.suggest; });
   if (canSwitch && els.btnStop.hidden) {
     var btn = document.createElement('button');
@@ -481,6 +491,22 @@ function renderActivityHint(els, data) {
       els.selModel.dispatchEvent(new Event('change'));
     });
     box.appendChild(btn);
+  }
+  if (advice.suggest) {
+    // 要不要等，由每個使用者自己決定；設定裡也有同一個選項
+    var label = document.createElement('label');
+    label.className = 'check';
+    var chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.checked = !!state.settings.queue;
+    chk.addEventListener('change', function () {
+      state.settings.queue = chk.checked;
+      saveSettings(state.settings);
+      renderActivityHint(state, els, latestActivity());
+    });
+    label.appendChild(chk);
+    label.appendChild(document.createTextNode(' 禮讓排隊（等對方結束才開始）'));
+    box.appendChild(label);
   }
 }
 
@@ -552,6 +578,7 @@ function powerAction(state, els, action, busyText) {
 }
 
 /**
+  setTimeout(refreshActivity, 800); // 開了禮讓排隊時，馬上顯示「排隊中」
  * 自主模式的一步：把這則回答的檔案寫回資料夾，開啟頁面檢查；有問題就把錯誤交給模型修正（最多 MAX_AUTO_ROUNDS 輪）。
  * 只檢查得了「不用伺服器的靜態網頁」：需要建置、執行或連到伺服器的檢查要靠 AiLocalSync。
  */
@@ -942,6 +969,7 @@ function openSettings(state, els) {
   els.setServer.value = state.settings.server;
   els.setKey.value = state.settings.apiKey;
   els.setTemp.value = state.settings.temperature;
+  els.setQueue.checked = !!state.settings.queue;
   els.setCustomPrompt.value = state.settings.customPrompt;
   els.dlgSettings.showModal();
 }
@@ -984,6 +1012,7 @@ function bindEvents(state, els) {
     state.settings.server = els.setServer.value.trim();
     state.settings.apiKey = els.setKey.value.trim();
     state.settings.temperature = parseFloat(els.setTemp.value) || 0;
+    state.settings.queue = els.setQueue.checked;
     state.settings.customPrompt = els.setCustomPrompt.value;
     saveSettings(state.settings);
     loadModels(state, els).then(function () { refreshLoaded(state, els); });
@@ -993,7 +1022,7 @@ function bindEvents(state, els) {
     state.settings.model = els.selModel.value;
     saveSettings(state.settings);
     updateThinkToggle(state, els);
-    renderActivityHint(els, latestActivity());
+    renderActivityHint(state, els, latestActivity());
   });
   els.chkThink.addEventListener('change', function () {
     state.settings.think = els.chkThink.checked;
@@ -1084,8 +1113,8 @@ function init() {
   els.selPreset.value = (PRESETS[state.settings.preset] || state.settings.preset === 'custom') ? state.settings.preset : 'dotnet';
   if (window.marked) window.marked.setOptions({ gfm: true, breaks: false });
   bindEvents(state, els);
-  loadModels(state, els).then(function () { refreshLoaded(state, els); renderActivityHint(els, latestActivity()); });
-  onActivity(function (data) { renderActivityHint(els, data); });
+  loadModels(state, els).then(function () { refreshLoaded(state, els); renderActivityHint(state, els, latestActivity()); });
+  onActivity(function (data) { renderActivityHint(state, els, data); });
   // 服務開關只在伺服器本機（localhost）開啟時顯示
   fetch('gateway/info', { headers: apiHeaders(state.settings, false) })
     .then(function (r) { return r.ok ? r.json() : null; })

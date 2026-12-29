@@ -129,7 +129,7 @@
           <tr><td><code>POST /api/embed</code></td><td>文字轉向量（Ollama 原生格式）。</td></tr>
           <tr><td><code>GET /api/tags</code></td><td>已安裝的模型（Ollama 原生格式）。</td></tr>
           <tr><td><code>GET /gateway/models</code></td><td>已安裝的模型與能力（<code>vision</code> 看圖、<code>tools</code> 工具呼叫、<code>thinking</code> 思考、<code>embedding</code> 向量）。</td></tr>
-          <tr><td><code>GET /gateway/activity</code></td><td>運作狀態：顯示卡使用率與記憶體（<code>gpu</code>）、已載入的模型（<code>loaded</code>，<code>gpuPercent</code> 低於 100 表示沒有整個放進顯示卡）、正在進行的請求（<code>active</code>：模型、種類、是不是你自己、已經過幾秒）。送出長工作前可以先看有沒有別人正在用不同的模型。</td></tr>
+          <tr><td><code>GET /gateway/activity</code></td><td>運作狀態：顯示卡使用率與記憶體（<code>gpu</code>）、已載入的模型（<code>loaded</code>，<code>gpuPercent</code> 低於 100 表示沒有整個放進顯示卡）、正在進行的請求（<code>active</code>：模型、種類、是不是你自己、已經過幾秒、<code>state</code> 是 <code>running</code> 或 <code>queued</code>）。送出長工作前可以先看有沒有別人正在用不同的模型；或在對話請求加上標頭 <code>X-AiLocal-Queue: 1</code>，別的使用者正在用不同的模型時，閘道會讓這個請求先等對方結束才開始（最多等 10 分鐘）。</td></tr>
           <tr><td><code>GET /gateway/catalog</code></td><td>模型目錄：每個模型建議的用途。</td></tr>
           <tr><td><code>POST /gateway/stats/analyze</code></td><td>統計分析：送表格資料，回統計量、摘要與報告。用法見上面的<a href="#stats">統計分析模式</a>。</td></tr>
           <tr><td><code>POST /gateway/web/search</code></td><td>由伺服器上網搜尋。送 <code>{"query":"關鍵字","max":6}</code>，回 <code>{"results":[{"title","url","snippet"}]}</code>。</td></tr>

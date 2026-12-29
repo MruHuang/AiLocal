@@ -14,9 +14,16 @@ namespace LocalAiGateway;
 /// </summary>
 public sealed partial class ActivityTracker
 {
-    public sealed record Entry(long Id, string Owner, string Model, string Kind, DateTime StartedUtc);
+    /// <summary>Queued：使用者選了「禮讓排隊」，正在等別人的模型用完，還沒有送給 Ollama。</summary>
+    public sealed record Entry(long Id, string Owner, string Model, string Kind, DateTime StartedUtc, bool Queued = false);
+
+    /// <summary>請求帶這個標頭（值是 1 或 wait）表示願意排隊。</summary>
+    public const string QueueHeader = "X-AiLocal-Queue";
+    /// <summary>最多等這麼久；超過就直接開始，避免卡住的請求讓後面的人永遠等下去。</summary>
+    public static readonly TimeSpan MaxQueueWait = TimeSpan.FromMinutes(10);
 
     private readonly ConcurrentDictionary<long, Entry> _active = new();
+    private readonly object _gate = new();
     private long _next;
 
     public IDisposable Begin(string owner, string model, string kind)
@@ -25,6 +32,46 @@ public sealed partial class ActivityTracker
         _active[id] = new Entry(id, owner, model, kind, DateTime.UtcNow);
         return new Scope(this, id);
     }
+
+    public static bool WantsQueue(HttpRequest req) =>
+        req.Headers.TryGetValue(QueueHeader, out var v) && v.ToString().Trim().ToLowerInvariant() is "1" or "wait" or "true";
+
+    /// <summary>
+    /// 禮讓排隊：別人正在用「不同的模型」對話時先等著，等對方結束才開始（同一個模型不用等，Ollama 自己會排隊）。
+    /// 比自己早排隊、要用不同模型的人也要先讓，免得後來的人一直插隊。用戶端中斷時丟出 OperationCanceledException。
+    /// </summary>
+    public async Task<IDisposable> BeginQueuedAsync(string owner, string model, string kind, CancellationToken ct, TimeSpan? maxWait = null, int pollMs = 500)
+    {
+        var id = Interlocked.Increment(ref _next);
+        var entry = new Entry(id, owner, model, kind, DateTime.UtcNow, Queued: true);
+        _active[id] = entry;
+        var scope = new Scope(this, id);
+        var deadline = entry.StartedUtc + (maxWait ?? MaxQueueWait);
+        try
+        {
+            while (true)
+            {
+                lock (_gate)
+                {
+                    if (DateTime.UtcNow >= deadline || !MustWait(entry))
+                    {
+                        _active[id] = entry with { Queued = false };
+                        return scope;
+                    }
+                }
+                await Task.Delay(pollMs, ct);
+            }
+        }
+        catch
+        {
+            scope.Dispose();
+            throw;
+        }
+    }
+
+    private bool MustWait(Entry me) => _active.Values.Any(e =>
+        e.Id != me.Id && e.Owner != me.Owner && e.Kind == "chat" && e.Model.Length > 0 &&
+        !e.Model.Equals(me.Model, StringComparison.OrdinalIgnoreCase) && (!e.Queued || e.Id < me.Id));
 
     public IReadOnlyList<Entry> Snapshot() => _active.Values.OrderBy(e => e.StartedUtc).ToList();
 
@@ -184,6 +231,7 @@ public static class ActivityEndpoints
                 model = e.Model,
                 kind = e.Kind,
                 mine = e.Owner == me,
+                state = e.Queued ? "queued" : "running",
                 seconds = (int)Math.Max(0, (now - e.StartedUtc).TotalSeconds)
             }).ToArray();
 

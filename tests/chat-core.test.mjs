@@ -266,6 +266,10 @@ eq(syncCheckSummary([{ name: 'dotnet-build', passed: true, durationMs: 2300 }, {
   eq(activityAdvice({ active: [A('a', true)], loaded: [{ name: 'a', sizeGB: 22, gpuPercent: 40 }] }, 'a').level, 'conflict', '模型沒有整個放進顯示卡');
   eq(activityAdvice({ active: [], loaded: [{ name: 'a', sizeGB: 22, gpuPercent: 40 }] }, 'a').level, 'idle', '沒人在用時不提醒');
   ok(/暫停/.test(activityAdvice({ paused: true, active: [] }).text), '暫停');
+  const q = activityAdvice({ active: [A('big', false), { model: 'a', mine: true, kind: 'chat', state: 'queued', seconds: 7 }] }, 'a');
+  eq([q.waiting, q.mine, q.others], [{ model: 'a', seconds: 7 }, [], ['big']], '自己排隊中：不算正在使用');
+  eq(activityAdvice({ active: [{ model: 'b', mine: false, kind: 'chat', state: 'queued', seconds: 2 }] }, 'a').level, 'idle', '別人排隊中不算衝突');
+  eq(activityAdvice({ active: [A('a', true)] }, 'a').waiting, null, '沒有排隊');
 }
 
 console.log(failed ? failed + ' FAILED' : 'ALL PASSED');
