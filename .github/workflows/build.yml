@@ -34,8 +34,9 @@ jobs:
           node tests/stats-core.test.mjs
           if ($LASTEXITCODE) { throw 'stats-core tests failed' }
           node tests/stats-api.test.mjs
-          node tests/chat-core.test.mjs
           if ($LASTEXITCODE) { throw 'stats-api tests failed' }
+          node tests/chat-core.test.mjs
+          if ($LASTEXITCODE) { throw 'chat-core tests failed' }
       - name: Parse PowerShell scripts
         shell: powershell
         run: |
