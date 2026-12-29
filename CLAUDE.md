@@ -74,6 +74,14 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 - 回答的 `done_reason` 是 `length` 時顯示截斷提示與「▶ 繼續」（送出 `CONTINUE_TEXT`）。
 - 回答下方的「⬇ 下載程式碼」：一個檔案直接下載，多個打包成 zip（自己寫的不壓縮 zip，不用函式庫）；最後一則回答另有「整個對話的程式碼」，同檔名取最後一次的版本。檔名從圍欄資訊、區塊前一行或第一行註解找；追問時模型常只貼程式碼不寫檔名，`inferNames` 會依提問提到的檔名或唯一同副檔名的已知檔案推斷，其餘叫 `code-N.副檔名`；沒有檔名的指令與輸出區塊（bash、text…）不算檔案。
 
+**對話頁：附加資料夾與寫回**（`wwwroot/folder.js`，2026-12-29）
+
+- 「📁 附加資料夾」：選資料夾後列出可附加的文字檔讓使用者勾選（顯示估計 token 與模型放得下的量），另外可附上整個資料夾的路徑清單。篩選規則在 `chat-core.js`（`folderSkipReason`、`IGNORED_DIRS`：略過 bin、obj、node_modules、.git、二進位檔、lock 檔、超過 512KB 的檔案）。
+- 兩種讀法：Chrome／Edge 在 https 或 localhost 用 `showDirectoryPicker`（拿到資料夾控制代碼）；其他情況（區網 http、Firefox、Safari）用 `<input webkitdirectory>`，只能讀。
+- 「💾 寫回」只在拿得到控制代碼時出現：回答裡檔名明確（含 `inferNames` 推斷的）而且沒被截斷的檔案，先列出新增或覆寫讓使用者確認，才用 `createWritable` 寫入。控制代碼只存在這次開啟的頁面（`state.folder`），重新整理後要再附加一次。
+- 測試方法：headless Edge 裡把 `window.showDirectoryPicker` 換成回傳 OPFS（`navigator.storage.getDirectory()`）的資料夾，就能不經過選擇視窗實測讀寫。
+- 第三種做法（使用者下載程式開放資料夾，其他電腦也能寫回）另外開發中，見 `docs/` 與 ROADMAP 階段 2 的 AiLocalSync。
+
 **服務開關（遊戲模式）**
 
 - `GET /gateway/power`；`POST /gateway/power/{pause|resume|unload}`（只限 localhost）。網頁上的開關一律打目前開啟的網址，不用設定裡的伺服器位址。

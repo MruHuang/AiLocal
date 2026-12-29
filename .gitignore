@@ -6,3 +6,6 @@ logs/
 .vs/
 appsettings.Production.json
 API_KEY.txt
+
+# Claude Code 的代理工作目錄
+.claude/worktrees/

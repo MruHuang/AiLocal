@@ -345,3 +345,77 @@ export function fitHistory(history, budget, skip, fixedTokens) {
 export function replyReserve(contextLength) {
   return Math.round(Math.min(12000, Math.max(3000, contextLength * 0.4)));
 }
+
+// ---------- 附加資料夾 ----------
+
+// 建置產物、套件與版本控制資料夾：整個略過（也不往下讀，node_modules 可能有幾萬個檔案）
+export var IGNORED_DIRS = ['.git', '.svn', '.hg', '.vs', '.vscode', '.idea', 'bin', 'obj', 'node_modules', 'packages', 'dist',
+  'build', 'out', 'target', '.next', '.nuxt', '.cache', 'coverage', '__pycache__', '.venv', 'venv', '.gradle', 'TestResults'];
+
+var TEXT_EXT = ['cs', 'vb', 'fs', 'csproj', 'vbproj', 'fsproj', 'sln', 'props', 'targets', 'razor', 'cshtml', 'aspx', 'ascx', 'xaml',
+  'config', 'resx', 'js', 'mjs', 'cjs', 'ts', 'jsx', 'tsx', 'vue', 'svelte', 'html', 'htm', 'css', 'scss', 'less', 'json', 'jsonc',
+  'xml', 'yml', 'yaml', 'toml', 'ini', 'env', 'md', 'txt', 'csv', 'tsv', 'sql', 'py', 'java', 'kt', 'go', 'rs', 'c', 'h', 'cpp', 'hpp',
+  'php', 'rb', 'swift', 'dart', 'lua', 'r', 'sh', 'ps1', 'psm1', 'cmd', 'bat', 'dockerfile', 'gitignore', 'gitattributes',
+  'editorconfig', 'webmanifest', 'svg', 'http', 'graphql', 'proto', 'tf'];
+var TEXT_NAMES = ['dockerfile', 'makefile', 'license', 'readme', '.gitignore', '.gitattributes', '.editorconfig', '.env'];
+var LOCK_FILES = ['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'packages.lock.json', 'composer.lock', 'cargo.lock', 'poetry.lock'];
+
+export var MAX_FOLDER_FILE = 512 * 1024;
+
+var LANG_BY_EXT = { cs: 'csharp', vb: 'vbnet', fs: 'fsharp', js: 'javascript', mjs: 'javascript', cjs: 'javascript', ts: 'typescript',
+  jsx: 'jsx', tsx: 'tsx', htm: 'html', cshtml: 'html', razor: 'html', aspx: 'html', config: 'xml', csproj: 'xml', props: 'xml',
+  targets: 'xml', resx: 'xml', xaml: 'xml', svg: 'xml', yml: 'yaml', md: 'markdown', py: 'python', rs: 'rust', kt: 'kotlin',
+  rb: 'ruby', sh: 'bash', ps1: 'powershell', psm1: 'powershell', cmd: 'bat', txt: '', csv: 'csv', jsonc: 'json', webmanifest: 'json' };
+
+/** 程式碼區塊要標的語言（依副檔名）。 */
+export function langForPath(path) {
+  var ext = extOf(path);
+  return ext in LANG_BY_EXT ? LANG_BY_EXT[ext] : ext;
+}
+
+/** 這個資料夾名稱要不要整個略過。 */
+export function isIgnoredDir(name) {
+  var lower = String(name).toLowerCase();
+  return IGNORED_DIRS.some(function (d) { return d.toLowerCase() === lower; });
+}
+
+/**
+ * 資料夾裡的一個檔案要不要列出來給使用者選。path 是相對路徑（用 / 分隔）。
+ * 回傳略過的原因；可以附加時回傳空字串。
+ */
+export function folderSkipReason(path, size) {
+  var parts = String(path).split('/');
+  var name = parts[parts.length - 1].toLowerCase();
+  for (var i = 0; i < parts.length - 1; i++) {
+    if (isIgnoredDir(parts[i])) return '建置產物或套件資料夾';
+  }
+  if (LOCK_FILES.indexOf(name) >= 0 || /\.min\.(js|css)$/.test(name) || /\.(map|designer\.cs|g\.cs)$/.test(name)) return '自動產生的檔案';
+  var ext = extOf(name);
+  var known = TEXT_EXT.indexOf(ext) >= 0 || TEXT_NAMES.indexOf(name) >= 0 || TEXT_NAMES.indexOf(name.split('.')[0]) >= 0;
+  if (!known) return '不是文字檔';
+  if (size > MAX_FOLDER_FILE) return '超過 512KB';
+  if (size === 0) return '空檔案';
+  return '';
+}
+
+/** 依檔案大小粗估 token 數（還沒讀內容時用）。 */
+export function tokensForSize(bytes) {
+  return Math.ceil(bytes / 3.6) + 12;
+}
+
+/** 資料夾結構的文字（給模型看整體架構用）：每行一個相對路徑，依路徑排序。 */
+export function folderTreeText(paths, limit) {
+  limit = limit || 400;
+  var sorted = paths.slice().sort(function (a, b) { return a.localeCompare(b); });
+  var lines = sorted.slice(0, limit);
+  if (sorted.length > limit) lines.push('…（另外還有 ' + (sorted.length - limit) + ' 個檔案）');
+  return lines.join('\n');
+}
+
+/**
+ * 可以寫回資料夾的檔案：有檔名（回答裡寫的或從前文推斷的）而且內容完整。
+ * 沒有檔名的區塊不知道要寫到哪裡，被截斷的區塊寫回去會弄壞檔案。
+ */
+export function writableFiles(files) {
+  return files.filter(function (f) { return f.named && !f.partial && safePath(f.name) === f.name; });
+}

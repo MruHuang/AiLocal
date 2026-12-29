@@ -3,7 +3,10 @@ import {
   enhanceCode, copyText, loadCatalog, loadModelInfo, hasCap, isChatModel, pickModel, modelLabel, streamChat,
   tokensPerSecond, markNav
 } from './common.js';
-import { codeFiles, chatFiles, mergeFiles, makeZip, estimateMessages, fitHistory, replyReserve } from './chat-core.js';
+import {
+  codeFiles, chatFiles, mergeFiles, makeZip, estimateMessages, fitHistory, replyReserve, writableFiles
+} from './chat-core.js';
+import { pickFolder, chooseFolderFiles, writeBack, canWriteBack } from './folder.js';
 
 var STORE_CHATS = 'ailocal.chats';
 
@@ -129,13 +132,14 @@ function createState() {
     controller: null,
     models: [],
     catalog: { models: [] },
-    contexts: {}
+    contexts: {},
+    folder: null   // 最近一次附加的資料夾；有 handle（Chrome／Edge 在 localhost 或 https）時可以寫回
   };
 }
 
 function getEls() {
   var ids = ['sidebar', 'btnNewChat', 'chatList', 'statusText', 'btnSettings', 'btnToggleSidebar', 'selModel',
-    'selPreset', 'chkThink', 'thinkWrap', 'loadedInfo', 'messages', 'composer', 'attachments', 'txtInput', 'fileInput',
+    'selPreset', 'chkThink', 'thinkWrap', 'loadedInfo', 'messages', 'composer', 'attachments', 'txtInput', 'fileInput', 'btnFolder', 'dirInput',
     'btnStop', 'btnSend', 'dlgSettings', 'settingsForm', 'setServer', 'setKey', 'setTemp', 'setCustomPrompt',
     'btnCancelSettings', 'powerBox', 'powerState', 'btnPower', 'btnUnload', 'chkWeb'];
   var els = {};
@@ -290,6 +294,15 @@ function createMetaEl(msg, state, els) {
           '這個對話裡所有回答的程式碼；同一個檔名取最後一次的版本\n' + all.map(function (f) { return f.name; }).join('\n'),
           function () { downloadCode(all, chat.title); }));
       }
+    }
+
+    // 寫回資料夾：這次開啟網頁後附加過資料夾、瀏覽器支援，而且回答裡有檔名明確又完整的檔案
+    var back = state && state.folder && state.folder.handle ? writableFiles(files) : [];
+    if (back.length) {
+      var folder = state.folder;
+      meta.appendChild(metaButton('💾 寫回「' + folder.name + '」（' + back.length + ' 個檔案）',
+        '把這則回答的檔案寫進你剛才附加的資料夾（會先讓你確認）\n' + back.map(function (f) { return f.name; }).join('\n'),
+        function () { writeBack(folder, back).catch(function (err) { alert(err.message); }); }));
     }
 
     if (msg.truncated) {
@@ -863,6 +876,25 @@ function bindEvents(state, els) {
     if (items.length) readFiles(state, els, items);
   });
   els.btnStop.addEventListener('click', function () { if (state.controller) state.controller.abort(); });
+  els.btnFolder.title += canWriteBack() ? '；之後可以把 AI 改好的檔案直接寫回這個資料夾' : '';
+  els.btnFolder.addEventListener('click', function () {
+    pickFolder(els.dirInput).then(function (folder) {
+      if (!folder) return;
+      var contextLength = contextFor(state, state.settings.model);
+      var chat = currentChat(state);
+      var budget = (contextLength - replyReserve(contextLength)) / ((chat && chat.scale) || 1.05) - 500;
+      return chooseFolderFiles(folder, budget).then(function (files) {
+        if (!files.length) return;
+        state.folder = folder;
+        files.forEach(function (f) { state.attachments.push(f); });
+        renderAttachments(state, els);
+        // 已經顯示的回答補上「寫回」按鈕
+        if (folder.handle) renderMessages(state, els);
+        els.txtInput.focus();
+      });
+    }).catch(function (err) { alert('無法讀取資料夾：' + err.message); });
+  });
+
   els.fileInput.addEventListener('change', function () {
     readFiles(state, els, els.fileInput.files);
     els.fileInput.value = '';

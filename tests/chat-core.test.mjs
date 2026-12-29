@@ -1,7 +1,8 @@
 // 對話頁核心函式的單元測試（不需套件）：node tests/chat-core.test.mjs
 import { inflateRawSync } from 'node:zlib';
 import {
-  extractCodeBlocks, codeFiles, mergeFiles, inferNames, chatFiles, safePath, crc32, makeZip, estimateTokens, estimateMessages, fitHistory, replyReserve
+  extractCodeBlocks, codeFiles, mergeFiles, inferNames, chatFiles, folderSkipReason, isIgnoredDir,
+  langForPath, tokensForSize, folderTreeText, writableFiles, safePath, crc32, makeZip, estimateTokens, estimateMessages, fitHistory, replyReserve
 } from '../src/LocalAiGateway/wwwroot/chat-core.js';
 
 let failed = 0;
@@ -133,6 +134,26 @@ eq(per.map(l => l && l.map(f => f.name)), [null, ["index.html", "js/app.js", "js
 eq(mergeFiles(per.filter(Boolean)).map(f => [f.name, f.code.trim()]), [["index.html", "<p style=\"color:red\">1</p>"], ["js/app.js", "now();"], ["js/util.js", "u();"], ["code-2.js", "which();"]], "合併後是最新版本");
 eq(inferNames([{ name: "code-1.py", named: false, code: "x", lang: "python" }], ["a.js"], "").map(f => f.name), ["code-1.py"], "沒有同副檔名就不動");
 eq(inferNames([{ name: "code-1.js", named: false, code: "1", lang: "js" }, { name: "code-2.js", named: false, code: "2", lang: "js" }], ["a.js"], "").map(f => f.name), ["a.js", "code-2.js"], "同一個檔名不會用兩次");
+
+// ---------- 附加資料夾 ----------
+eq([folderSkipReason('src/Program.cs', 1200), folderSkipReason('README.md', 10), folderSkipReason('Dockerfile', 10), folderSkipReason('.gitignore', 10)], ['', '', '', ''], '文字檔可以附加');
+eq(folderSkipReason('bin/Debug/app.dll', 10), '建置產物或套件資料夾', 'bin');
+eq(folderSkipReason('web/node_modules/x/index.js', 10), '建置產物或套件資料夾', '巢狀 node_modules');
+eq(folderSkipReason('Bin/x.cs', 10), '建置產物或套件資料夾', '資料夾名稱不分大小寫');
+eq(folderSkipReason('binary/x.cs', 10), '', '名稱只是開頭相同不算');
+eq(folderSkipReason('logo.png', 10), '不是文字檔', '圖片');
+eq(folderSkipReason('app.exe', 10), '不是文字檔', '執行檔');
+eq(folderSkipReason('package-lock.json', 10), '自動產生的檔案', 'lock 檔');
+eq(folderSkipReason('wwwroot/lib/jquery.min.js', 10), '自動產生的檔案', '壓縮過的 JS');
+eq(folderSkipReason('Form1.Designer.cs', 10), '自動產生的檔案', 'Designer');
+eq(folderSkipReason('big.sql', 600 * 1024), '超過 512KB', '太大');
+eq(folderSkipReason('empty.cs', 0), '空檔案', '空檔');
+eq([isIgnoredDir('.git'), isIgnoredDir('OBJ'), isIgnoredDir('src')], [true, true, false], '略過的資料夾');
+eq([langForPath('a/b.cs'), langForPath('x.csproj'), langForPath('n.txt'), langForPath('q.sql')], ['csharp', 'xml', '', 'sql'], '語言標示');
+ok(tokensForSize(3600) > 1000 && tokensForSize(3600) < 1100, '依大小估 token');
+eq(folderTreeText(['b.cs', 'a/z.cs', 'a/b.cs']), 'a/b.cs\na/z.cs\nb.cs', '結構排序');
+ok(folderTreeText(['1', '2', '3'], 2).includes('另外還有 1 個'), '結構上限');
+eq(writableFiles([{ name: 'a.cs', named: true }, { name: 'code-1.cs', named: false }, { name: 'b.cs', named: true, partial: true }, { name: '../x.cs', named: true }]).map(f => f.name), ['a.cs'], '只寫回有檔名且完整的檔案');
 
 console.log(failed ? failed + ' FAILED' : 'ALL PASSED');
 process.exit(failed ? 1 : 0);
