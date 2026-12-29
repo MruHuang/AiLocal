@@ -26,6 +26,7 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 | `Travel/FfmpegTools.cs`、`ExifReader.cs` | 執行 FFmpeg、偵測 NVENC、讀取照片拍攝時間與方向 |
 | `wwwroot/common.js` | 頁面共用模組：設定、API、`streamChat`（原生 `/api/chat`，可控制 `think`、可帶 `tools`）、模型挑選、導覽列與「安裝 App」按鈕 |
 | `wwwroot/app.js` | 對話頁：圖片附件、思考切換、聯網搜尋的工具呼叫迴圈、服務開關 |
+| `wwwroot/chat-core.js` | 對話頁的純函式（無 DOM）：取出回答裡的程式碼區塊與檔名、打包 zip、估算 token、修剪太長的對話；測試是 `tests/chat-core.test.mjs` |
 | `wwwroot/stats-core.js` | 統計引擎（純函式、無 DOM）：表格解析、統計、自動摘要、給 AI 的提示 |
 | `wwwroot/stats-api.js`、`StatsEndpoints.cs` | API 的統計分析模式 `POST /gateway/stats/analyze`：閘道用 Jint 在伺服器端執行 `stats-api.js`（它呼叫 `stats-core.js`），再請模型寫報告 |
 | `tests/stats-core.test.mjs`、`tests/stats-api.test.mjs` | 統計引擎與統計 API 的單元測試（不需套件） |
@@ -61,6 +62,14 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 - 沒有 service worker：功能都需要連到伺服器，而且區網是 HTTP，註冊不了。所以區網網址不會出現瀏覽器自己的安裝提示，只能手動「加入主畫面」。
 - 手機寬度（720px 以下）對話頁的側欄是抽屜（`app.js` 的 `setSidebar`）：預設收合，選對話、點內容區或按 Esc 會收起來；輸入框字級固定 16px，避免 iOS 自動放大。
 
+**對話頁：長對話與程式碼下載**（2026-12-29，起因是使用者回報「回答的程式碼會中斷」）
+
+- 原因是上下文寫滿：對話頁每次都送出整段對話，`ollama.log` 裡 `new prompt ... task.n_tokens` 已到 6.4 萬（64K 的 `-agent` 模型），回答只剩幾百 token 的空間就被截斷（`truncated = 1`）。以後有人回報「回答中斷」先查這兩行。
+- `sendMessage` 用 `fitHistory` 修剪：預算是上下文減掉留給回答的空間（`replyReserve`，上下文的四成，3000～12000），超過時一次降到預算的六成（`chat.skip` 記住起點，之後幾輪開頭不變，Ollama 的前文快取才用得上）。上下文長度取自 `/api/ps` 的 `context_length`，模型還沒載入時用模型目錄的 `agentVariants` 或預設 16384。
+- token 估算用模型回報的 `prompt_eval_count` 校正（`chat.scale`）；實測它是整段提示的長度，命中快取時也一樣。qwen3.5:9b 實測中文每字 0.60 token、程式碼 4.2 字元、英文 5.1 字元一個 token。
+- 回答的 `done_reason` 是 `length` 時顯示截斷提示與「▶ 繼續」（送出 `CONTINUE_TEXT`）。
+- 回答下方的「⬇ 下載程式碼」：一個檔案直接下載，多個打包成 zip（自己寫的不壓縮 zip，不用函式庫）；最後一則回答另有「整個對話的程式碼」，同檔名取最後一次的版本。檔名從圍欄資訊、區塊前一行或第一行註解找；追問時模型常只貼程式碼不寫檔名，`inferNames` 會依提問提到的檔名或唯一同副檔名的已知檔案推斷，其餘叫 `code-N.副檔名`；沒有檔名的指令與輸出區塊（bash、text…）不算檔案。
+
 **服務開關（遊戲模式）**
 
 - `GET /gateway/power`；`POST /gateway/power/{pause|resume|unload}`（只限 localhost）。網頁上的開關一律打目前開啟的網址，不用設定裡的伺服器位址。
@@ -88,6 +97,7 @@ dotnet build src/LocalAiGateway -c Release
 dotnet build samples/csharp -c Release
 node tests/stats-core.test.mjs
 node tests/stats-api.test.mjs
+node tests/chat-core.test.mjs
 Get-ChildItem src/LocalAiGateway/wwwroot -Filter *.js | ForEach-Object { node --check $_.FullName }
 ```
 

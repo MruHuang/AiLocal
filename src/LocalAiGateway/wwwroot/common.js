@@ -345,6 +345,8 @@ export function streamChat(settings, req, onDelta) {
       if (j.done) {
         result.evalCount = j.eval_count || 0;
         result.evalDuration = j.eval_duration || 0;
+        result.promptTokens = j.prompt_eval_count || 0;
+        result.doneReason = j.done_reason || '';   // 'length'：上下文或輸出上限已滿，回答被截斷
       }
       if (onDelta) onDelta(result);
     }

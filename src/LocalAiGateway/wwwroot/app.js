@@ -3,6 +3,7 @@ import {
   enhanceCode, copyText, loadCatalog, loadModelInfo, hasCap, isChatModel, pickModel, modelLabel, streamChat,
   tokensPerSecond, markNav
 } from './common.js';
+import { codeFiles, chatFiles, mergeFiles, makeZip, estimateMessages, fitHistory, replyReserve } from './chat-core.js';
 
 var STORE_CHATS = 'ailocal.chats';
 
@@ -15,6 +16,9 @@ var PRESETS = {
 };
 
 var MAX_IMAGE_SIDE = 1600;
+// 伺服器預設的上下文（start-ollama.cmd 的 OLLAMA_CONTEXT_LENGTH）；模型載入後改用 /api/ps 回報的實際數字
+var DEFAULT_CONTEXT = 16384;
+var CONTINUE_TEXT = '請從剛才中斷的地方接著寫完，不要重複已經寫過的內容；如果中斷在程式碼裡，先用一句話說明接續的是哪個檔案，再用程式碼區塊接著輸出。';
 
 // 聯網搜尋：模型透過工具呼叫要求伺服器搜尋或讀取網頁，最多來回幾輪後強制作答
 var MAX_WEB_ROUNDS = 4;
@@ -124,7 +128,8 @@ function createState() {
     attachments: [],
     controller: null,
     models: [],
-    catalog: { models: [] }
+    catalog: { models: [] },
+    contexts: {}
   };
 }
 
@@ -153,6 +158,8 @@ function persistChats(state) {
     return {
       id: c.id,
       title: c.title,
+      skip: c.skip || 0,
+      scale: c.scale || 0,
       messages: c.messages.map(function (m) {
         if (!m.images) return m;
         var copy = Object.assign({}, m, { imageCount: m.images.length });
@@ -180,7 +187,40 @@ function fillAssistantBody(body, msg, done) {
   if (done) enhanceCode(body);
 }
 
-function createMessageEl(msg, done) {
+/** 模型的上下文長度：已載入時用 Ollama 回報的數字，否則用模型目錄裡 Agent 版本的設定或伺服器預設值。 */
+function contextFor(state, name) {
+  if (state.contexts[name]) return state.contexts[name];
+  var variant = (state.catalog.agentVariants || []).find(function (v) { return v.name === name || v.name + ':latest' === name; });
+  return variant && variant.numCtx ? Math.min(variant.numCtx, variant.fallbackNumCtx || variant.numCtx) : DEFAULT_CONTEXT;
+}
+
+function saveFile(name, parts, type) {
+  var url = URL.createObjectURL(new Blob(parts, { type: type }));
+  var a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
+}
+
+/** 下載程式碼：一個檔案就直接下載，多個檔案打包成 zip（保留回答裡寫的資料夾結構）。 */
+function downloadCode(files, title) {
+  if (!files.length) return;
+  if (files.length === 1) {
+    saveFile(files[0].name.split('/').pop(), [files[0].code], 'text/plain;charset=utf-8');
+    return;
+  }
+  var base = String(title || '').replace(/[\\/:*?"<>|\s]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'ailocal';
+  saveFile(base + '-程式碼.zip', [makeZip(files)], 'application/zip');
+}
+
+function answerOf(msg) {
+  return splitThink(msg.content, msg.reasoning).answer;
+}
+
+function createMessageEl(msg, done, state, els) {
   var wrap = document.createElement('article');
   wrap.className = 'msg ' + msg.role;
   var role = document.createElement('div');
@@ -192,12 +232,25 @@ function createMessageEl(msg, done) {
   else fillAssistantBody(body, msg, done);
   wrap.appendChild(role);
   wrap.appendChild(body);
-  if (msg.meta) wrap.appendChild(createMetaEl(msg));
+  if (msg.meta) wrap.appendChild(createMetaEl(msg, state, els));
   return wrap;
 }
 
-/** 回答下方的資訊列：模型、耗時、速度，以及「複製」按鈕（複製回答的 Markdown，不含思考過程）。 */
-function createMetaEl(msg) {
+function metaButton(label, title, onClick) {
+  var btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'btn small-btn';
+  btn.textContent = label;
+  btn.title = title;
+  btn.addEventListener('click', onClick);
+  return btn;
+}
+
+/**
+ * 回答下方的資訊列：模型、耗時、速度，「複製」（回答的 Markdown，不含思考過程），
+ * 有程式碼時的「下載程式碼」，以及回答被截斷時的提示與「繼續」。
+ */
+function createMetaEl(msg, state, els) {
   var meta = document.createElement('div');
   meta.className = 'meta';
   var info = document.createElement('span');
@@ -217,6 +270,42 @@ function createMetaEl(msg) {
       });
     });
     meta.appendChild(btn);
+
+    var chat = state ? currentChat(state) : null;
+    var index = chat ? chat.messages.indexOf(msg) : -1;
+    var perMessage = index >= 0 ? chatFiles(chat.messages, answerOf) : null;
+    var files = perMessage ? perMessage[index] : codeFiles(answerOf(msg));
+    if (files.length) {
+      var label = files.length === 1 ? '⬇ 下載 ' + files[0].name.split('/').pop() : '⬇ 下載程式碼（' + files.length + ' 個檔案，zip）';
+      meta.appendChild(metaButton(label, files.map(function (f) { return f.name + (f.partial ? '（不完整）' : ''); }).join('\n'), function () {
+        downloadCode(files, chat && chat.title);
+      }));
+    }
+    // 整個對話：同一個檔名取最後一次貼出的版本
+    if (chat && chat.messages[chat.messages.length - 1] === msg) {
+      var lists = perMessage.filter(Boolean);
+      if (lists.filter(function (l) { return l.length; }).length > 1) {
+        var all = mergeFiles(lists);
+        meta.appendChild(metaButton('⬇ 整個對話的程式碼（' + all.length + ' 個檔案）',
+          '這個對話裡所有回答的程式碼；同一個檔名取最後一次的版本\n' + all.map(function (f) { return f.name; }).join('\n'),
+          function () { downloadCode(all, chat.title); }));
+      }
+    }
+
+    if (msg.truncated) {
+      var warn = document.createElement('div');
+      warn.className = 'truncated';
+      warn.setAttribute('role', 'status');
+      warn.textContent = '⚠ 回答在這裡被截斷：已經寫滿模型一次能處理的長度。';
+      if (els && chat && chat.messages[chat.messages.length - 1] === msg) {
+        warn.appendChild(metaButton('▶ 繼續', '請模型從中斷的地方接著寫', function () {
+          if (state.controller) return;
+          els.txtInput.value = CONTINUE_TEXT;
+          els.btnSend.click();
+        }));
+      }
+      meta.appendChild(warn);
+    }
   }
   return meta;
 }
@@ -232,7 +321,7 @@ function renderMessages(state, els) {
     els.messages.appendChild(empty);
     return;
   }
-  chat.messages.forEach(function (m) { els.messages.appendChild(createMessageEl(m, true)); });
+  chat.messages.forEach(function (m) { els.messages.appendChild(createMessageEl(m, true, state, els)); });
   els.messages.scrollTop = els.messages.scrollHeight;
 }
 
@@ -330,6 +419,7 @@ function refreshLoaded(state, els) {
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (data) {
       if (!data) return;
+      (data.models || []).forEach(function (m) { if (m.context_length) state.contexts[m.name] = m.context_length; });
       var info = (data.models || []).map(function (m) {
         var gpu = m.size ? Math.round(100 * m.size_vram / m.size) : 0;
         return m.name + '（GPU ' + (m.size_vram / 1073741824).toFixed(1) + 'GB' + (gpu < 100 ? '，' + gpu + '%' : '') + '）';
@@ -445,12 +535,17 @@ function sendMessage(state, els, refresh) {
 
   var replyEl = els.messages.lastElementChild;
   var bodyEl = replyEl.querySelector('.body');
-  var payloadMessages = [{ role: 'system', content: systemPrompt(state.settings) }].concat(
-    chat.messages.slice(0, -1).map(function (m) {
-      var x = { role: m.role, content: m.content };
-      if (m.images) x.images = m.images;
-      return x;
-    }));
+  // 對話太長時不再送出最早的幾則，留空間給這次的回答；否則模型寫到一半上下文就滿了
+  var systemMessage = { role: 'system', content: systemPrompt(state.settings) };
+  var contextLength = contextFor(state, state.settings.model);
+  var budget = (contextLength - replyReserve(contextLength)) / (chat.scale || 1.05);
+  var fit = fitHistory(chat.messages.slice(0, -1).map(function (m) {
+    var x = { role: m.role, content: m.content };
+    if (m.images) x.images = m.images;
+    return x;
+  }), budget, chat.skip, estimateMessages([systemMessage]) + (state.settings.web ? 400 : 0));
+  chat.skip = fit.skip;
+  var payloadMessages = [systemMessage].concat(fit.messages);
 
   var controller = new AbortController();
   state.controller = controller;
@@ -477,10 +572,11 @@ function sendMessage(state, els, refresh) {
     els.btnSend.disabled = false;
     var speed = last ? tokensPerSecond(last) : '';
     reply.meta = reply.model + ' · ' + ((Date.now() - started) / 1000).toFixed(1) + ' 秒' +
-      (speed ? ' · ' + speed : '') + (note ? ' · ' + note : '');
+      (speed ? ' · ' + speed : '') + (note ? ' · ' + note : '') +
+      (fit.skip ? ' · 對話較長，最早的 ' + fit.skip + ' 則這次沒有送給模型' : '') + (fit.clipped ? ' · 上一則回答只送出結尾' : '');
     persistChats(state);
     paint(true);
-    replyEl.appendChild(createMetaEl(reply));
+    replyEl.appendChild(createMetaEl(reply, state, els));
     refreshLoaded(state, els);
   }
 
@@ -489,6 +585,7 @@ function sendMessage(state, els, refresh) {
   // 串流一輪回覆；回傳模型要求的工具呼叫（沒有則為空陣列）。多輪時思考過程接在前幾輪後面
   function streamOnce(withTools) {
     var priorReasoning = reply.reasoning;
+    var sentEstimate = estimateMessages(payloadMessages);
     return streamChat(state.settings, {
       model: state.settings.model,
       messages: payloadMessages,
@@ -502,6 +599,11 @@ function sendMessage(state, els, refresh) {
       reply.reasoning = priorReasoning + r.thinking;
       schedulePaint();
     }).then(function (r) {
+      reply.truncated = r.doneReason === 'length';
+      // 用模型回報的實際 token 數校正估算（Ollama 的 prompt_eval_count 是整段提示的長度，命中快取時也一樣），多留 3%
+      if (r.promptTokens > 300 && sentEstimate > 300) {
+        chat.scale = Math.min(3, Math.max(0.6, 1.03 * r.promptTokens / sentEstimate));
+      }
       return r.toolCalls.filter(function (c) { return c && c.function && c.function.name; });
     });
   }

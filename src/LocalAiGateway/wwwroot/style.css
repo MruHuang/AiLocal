@@ -151,6 +151,10 @@ details.web-steps .err { color: var(--danger); }
   font-size: 12px; color: var(--muted); margin-top: 4px;
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
 }
+.msg .meta .truncated {
+  flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  color: var(--danger); font-size: 13px;
+}
 dialog.manual-copy { width: min(640px, calc(100% - 32px)); }
 dialog.manual-copy h2 { font-size: 17px; margin: 0 0 8px; }
 dialog.manual-copy textarea { width: 100%; box-sizing: border-box; margin: 8px 0; font-family: inherit; }

@@ -1,0 +1,138 @@
+// 對話頁核心函式的單元測試（不需套件）：node tests/chat-core.test.mjs
+import { inflateRawSync } from 'node:zlib';
+import {
+  extractCodeBlocks, codeFiles, mergeFiles, inferNames, chatFiles, safePath, crc32, makeZip, estimateTokens, estimateMessages, fitHistory, replyReserve
+} from '../src/LocalAiGateway/wwwroot/chat-core.js';
+
+let failed = 0;
+function ok(cond, name) { if (cond) return; failed++; console.log('FAIL', name); }
+function eq(a, b, name) { ok(JSON.stringify(a) === JSON.stringify(b), name + '：得到 ' + JSON.stringify(a) + '，預期 ' + JSON.stringify(b)); }
+
+// ---------- 檔名 ----------
+eq(safePath('src\\App\\Program.cs'), 'src/App/Program.cs', '反斜線');
+eq(safePath('C:\\proj\\a.js'), 'proj/a.js', '磁碟代號');
+eq(safePath('../../etc/passwd.txt'), 'etc/passwd.txt', '上層目錄');
+eq(safePath('/abs/x.py'), 'abs/x.py', '絕對路徑');
+eq(safePath('8.0.1'), '', '版本號不是檔名');
+eq(safePath('hello world'), '', '沒有副檔名');
+eq(safePath('`index.html`:'), 'index.html', '去掉標記');
+eq(safePath('Dockerfile'), 'Dockerfile', 'Dockerfile');
+
+// ---------- 取出程式碼 ----------
+const md = [
+  '先建立專案：', '', '```bash', 'dotnet new console -n Demo', '```', '',
+  '### `src/Program.cs`', '', '```csharp', 'Console.WriteLine("哈囉");', '```', '',
+  '**檔案：index.html**', '```html', '<h1>標題</h1>', '```', '',
+  '```js title="app.js"', 'console.log(1);', '```', '',
+  '```python', '# tools/calc.py', 'print(1)', '```', '',
+  '再來一段沒有名字的：', '```csharp', 'class A {}', '```', '',
+  '執行結果：', '```', '哈囉', '```', '',
+  '3. style.css：', '```css', 'body { margin: 0 }', '```'
+].join('\n');
+const blocks = extractCodeBlocks(md);
+eq(blocks.map(b => b.name), ['code-1.sh', 'src/Program.cs', 'index.html', 'app.js', 'tools/calc.py', 'code-2.cs', 'code-3.txt', 'style.css'], '區塊檔名');
+eq(blocks[1].code, 'Console.WriteLine("哈囉");\n', '內容與結尾換行');
+eq(blocks.map(b => b.named), [false, true, true, true, true, false, false, true], 'named');
+eq(codeFiles(md).map(b => b.name), ['src/Program.cs', 'index.html', 'app.js', 'tools/calc.py', 'code-2.cs', 'style.css'], '略過指令與輸出');
+eq(codeFiles('```bash\nnpm i\n```').map(b => b.name), ['code-1.sh'], '只有指令時仍保留');
+eq(extractCodeBlocks('沒有程式碼'), [], '沒有區塊');
+
+// 被截斷的回答：最後一個區塊沒有結尾
+const cut = extractCodeBlocks('`a.cs`\n```csharp\nclass A {\n  void M() {');
+eq([cut.length, cut[0].name, cut[0].partial, cut[0].code], [1, 'a.cs', true, 'class A {\n  void M() {\n'], '未結束的區塊');
+// 區塊裡有較短的圍欄、波浪號圍欄、縮排圍欄
+eq(extractCodeBlocks('````md\n```js\nx\n```\n````')[0].code, '```js\nx\n```\n', '巢狀圍欄');
+eq(extractCodeBlocks('~~~py\nprint(1)\n~~~')[0].name, 'code-1.py', '波浪號');
+eq(extractCodeBlocks('1. 步驟\n   ```js\n   let a;\n   ```')[0].code, 'let a;\n', '清單裡的縮排');
+// 同名
+eq(extractCodeBlocks('`a.js`\n```js\n1\n```\n`a.js`\n```js\n2\n```').map(b => b.name), ['a.js', 'a-2.js'], '同一則回答重複檔名');
+eq(extractCodeBlocks('```Program.cs\nx\n```')[0].name, 'Program.cs', '語言欄位直接寫檔名');
+eq(extractCodeBlocks('```csharp Models/User.cs\nx\n```')[0].name, 'Models/User.cs', '語言後面接檔名');
+eq(extractCodeBlocks('這是 .NET 8.0 的寫法：\n```csharp\nx\n```')[0].named, false, '說明文字不當檔名');
+eq(extractCodeBlocks('<!-- index.html -->'.length ? '```html\n<!-- index.html -->\n<p></p>\n```' : '')[0].name, 'index.html', 'HTML 註解檔名');
+
+// ---------- 多則回答合併 ----------
+const merged = mergeFiles([
+  codeFiles('`a.js`\n```js\nold\n```\n```js\nfirst\n```'),
+  codeFiles('`A.js`\n```js\nnew\n```\n```js\nsecond\n```\n`b.css`\n```css\nx\n```')
+]);
+eq(merged.map(f => [f.name, f.code.trim()]), [['a.js', 'new'], ['code-1.js', 'first'], ['code-1-2.js', 'second'], ['b.css', 'x']], '後面的版本取代前面');
+
+// ---------- zip ----------
+eq(crc32(new TextEncoder().encode('123456789')), 0xCBF43926, 'CRC32 標準測試值');
+const zip = makeZip([{ name: 'src/程式.cs', code: 'class 類別 {}\n' }, { name: 'index.html', code: '<p>嗨</p>\n' }], new Date(2026, 11, 29, 10, 30, 0));
+const dv = new DataView(zip.buffer);
+eq(dv.getUint32(0, true), 0x04034b50, '本機檔頭');
+const eocd = zip.length - 22;
+eq([dv.getUint32(eocd, true), dv.getUint16(eocd + 10, true)], [0x06054b50, 2], '結尾記錄與檔案數');
+// 照中央目錄讀回每個檔案，比對名稱、內容與 CRC
+const dec = new TextDecoder();
+let p = dv.getUint32(eocd + 16, true);
+const read = [];
+for (let i = 0; i < 2; i++) {
+  ok(dv.getUint32(p, true) === 0x02014b50, '中央目錄簽章');
+  const size = dv.getUint32(p + 24, true), nameLen = dv.getUint16(p + 28, true), local = dv.getUint32(p + 42, true);
+  const name = dec.decode(zip.subarray(p + 46, p + 46 + nameLen));
+  const lNameLen = dv.getUint16(local + 26, true);
+  const data = zip.subarray(local + 30 + lNameLen, local + 30 + lNameLen + size);
+  ok(crc32(data) === dv.getUint32(p + 16, true), 'CRC 相符 ' + name);
+  ok((dv.getUint16(p + 8, true) & 0x0800) !== 0, 'UTF-8 旗標');
+  read.push([name, dec.decode(data)]);
+  p += 46 + nameLen;
+}
+eq(read, [['src/程式.cs', 'class 類別 {}\n'], ['index.html', '<p>嗨</p>\n']], 'zip 內容讀回');
+ok(typeof inflateRawSync === 'function', 'zlib 可用');
+
+// ---------- token 估算與修剪 ----------
+eq(estimateTokens('你好世界'), 3, '中文一字約 0.7 個');
+eq(estimateTokens('abcdefg'), 2, '英文約 3.8 字元一個');
+eq(estimateTokens(''), 0, '空字串');
+ok(estimateMessages([{ role: 'user', content: 'x', images: ['a', 'b'] }]) > 1600, '圖片另計');
+eq([replyReserve(16384), replyReserve(65536), replyReserve(4096)], [6554, 12000, 3000], '保留給回答的空間');
+
+function turn(n, size) { return [{ role: 'user', content: 'Q' + n + ' ' + 'x'.repeat(size) }, { role: 'assistant', content: 'A' + n + ' ' + 'y'.repeat(size) }]; }
+let hist = [];
+for (let i = 1; i <= 10; i++) hist = hist.concat(turn(i, 3500));   // 每則約 1000 token
+hist.push({ role: 'user', content: '最新的問題' });
+
+let fit = fitHistory(hist, 100000, 0, 0);
+eq([fit.skip, fit.messages.length, fit.clipped], [0, 21, false], '放得下就不動');
+
+fit = fitHistory(hist, 10000, 0, 500);
+ok(fit.skip > 0 && fit.skip % 2 === 0, '從使用者的訊息開始');
+ok(500 + estimateMessages(fit.messages) <= 10000 * 0.6 + 1100, '降到六成附近');
+eq(fit.messages[fit.messages.length - 1].content, '最新的問題', '最後一則保留');
+eq(fit.messages[0].role, 'user', '開頭是使用者');
+
+// 先前決定的 skip 會沿用，沒超過就不再多丟
+const again = fitHistory(hist.concat([{ role: 'assistant', content: 'ok' }, { role: 'user', content: '再問' }]), 10000, fit.skip, 500);
+eq(again.skip, fit.skip, '沿用 skip');
+
+// 接續被截斷的長回答：只剩「回答＋提問」仍太長時保留回答的結尾
+const long = [{ role: 'user', content: '寫一個很長的程式' }, { role: 'assistant', content: 'START ' + 'z'.repeat(70000) + ' THE-END' }, { role: 'user', content: '繼續' }];
+fit = fitHistory(long, 8000, 0, 300);
+eq([fit.messages.length, fit.clipped, fit.messages[1].role], [2, true, 'user'], '保留最後兩則並裁切');
+ok(fit.messages[0].content.endsWith('THE-END') && !fit.messages[0].content.includes('START'), '留下結尾');
+ok(300 + estimateMessages(fit.messages) <= 8000, '裁切後放得下');
+eq(long[1].content.length, 70014, '不改動原本的訊息');
+
+eq(fitHistory([{ role: 'user', content: 'x'.repeat(99999) }], 100, 0, 0).messages.length, 1, '只有一則時照送');
+eq(fitHistory(hist, 10000, 999, 0).messages.length >= 1, true, 'skip 超出範圍');
+
+// ---------- 從前文推斷檔名 ----------
+const convo = [
+  { role: "user", content: "給我三個檔案" },
+  { role: "assistant", content: "### index.html\n```html\n<p>1</p>\n```\n### js/app.js\n```javascript\nold();\n```\n### js/util.js\n```javascript\nu();\n```" },
+  { role: "user", content: "把 js/app.js 改成顯示時間" },
+  { role: "assistant", content: "```javascript\nnow();\n```" },
+  { role: "user", content: "標題改成紅色" },
+  { role: "assistant", content: "```html\n<p style=\"color:red\">1</p>\n```\n```javascript\nwhich();\n```" }
+];
+const per = chatFiles(convo);
+eq(per.map(l => l && l.map(f => f.name)), [null, ["index.html", "js/app.js", "js/util.js"], null, ["js/app.js"], null, ["index.html", "code-2.js"]], "提問提到的檔案／唯一同副檔名／兩個都可能時不猜");
+eq(mergeFiles(per.filter(Boolean)).map(f => [f.name, f.code.trim()]), [["index.html", "<p style=\"color:red\">1</p>"], ["js/app.js", "now();"], ["js/util.js", "u();"], ["code-2.js", "which();"]], "合併後是最新版本");
+eq(inferNames([{ name: "code-1.py", named: false, code: "x", lang: "python" }], ["a.js"], "").map(f => f.name), ["code-1.py"], "沒有同副檔名就不動");
+eq(inferNames([{ name: "code-1.js", named: false, code: "1", lang: "js" }, { name: "code-2.js", named: false, code: "2", lang: "js" }], ["a.js"], "").map(f => f.name), ["a.js", "code-2.js"], "同一個檔名不會用兩次");
+
+console.log(failed ? failed + ' FAILED' : 'ALL PASSED');
+process.exit(failed ? 1 : 0);
