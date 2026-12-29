@@ -95,6 +95,14 @@ public sealed class SyncConfig
         return string.IsNullOrEmpty(ApiKeyProtected) ? null : Dpapi.Unprotect(ApiKeyProtected);
     }
 
+    /// <summary>設定檔裡存的 Key（不看環境變數）；沒有或解不開時回傳 null。</summary>
+    public string? GetStoredApiKey()
+    {
+        if (string.IsNullOrEmpty(ApiKeyProtected)) return null;
+        try { return Dpapi.Unprotect(ApiKeyProtected); }
+        catch (Exception) { return null; }
+    }
+
     public void SetApiKey(string? key) => ApiKeyProtected = string.IsNullOrWhiteSpace(key) ? null : Dpapi.Protect(key.Trim());
 
     public static bool IsValidFolderName(string name) =>

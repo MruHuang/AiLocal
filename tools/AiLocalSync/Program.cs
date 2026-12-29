@@ -7,7 +7,9 @@ Console.OutputEncoding = new UTF8Encoding(false);
 
 var list = args.ToList();
 string? configPath = TakeOption(list, "--config");
-var command = list.Count > 0 ? list[0].ToLowerInvariant() : "run";
+// 不加任何參數（按兩下執行檔或捷徑）：走引導流程，問完需要的設定就直接連線
+var guided = list.Count == 0;
+var command = guided ? "run" : list[0].ToLowerInvariant();
 var rest = list.Skip(1).ToList();
 
 try
@@ -22,14 +24,135 @@ try
         case "allow-run": return AllowRun(config, rest);
         case "check": return await CheckAsync(config, rest);
         case "allow-host": return AllowHost(config, rest);
-        case "run": return await RunAsync(config);
+        case "run": return guided ? await GuidedAsync(config) : await RunAsync(config);
         default: Usage(); return command is "help" or "--help" or "-h" or "/?" ? 0 : 2;
     }
 }
 catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
 {
     Console.Error.WriteLine("錯誤：" + ex.Message);
+    if (guided) PauseBeforeClose();
     return 1;
+}
+
+// 按兩下執行時視窗會在程式結束後立刻消失：先停一下讓使用者看得到訊息
+static void PauseBeforeClose()
+{
+    if (Console.IsInputRedirected) return;
+    Console.WriteLine();
+    Console.Write("按任意鍵關閉這個視窗 …");
+    try { Console.ReadKey(intercept: true); } catch (InvalidOperationException) { }
+}
+
+static async Task<int> GuidedAsync(SyncConfig config)
+{
+    var exe = Environment.ProcessPath ?? "";
+    long payloadStart = -1;
+    var setup = exe.Length > 0 ? EmbeddedSetup.Read(exe, out payloadStart) : null;
+    if (setup is not null && Guided.ApplyEmbedded(config, setup))
+        Console.WriteLine($"已套用下載時的設定：伺服器 {config.Server}{(setup.ApiKey.Length > 0 ? "，API Key 已加密存在這台電腦" : "")}");
+
+    // 輸入被導向（排程、腳本）時不問問題，和 AiLocalSync run 一樣；AILOCALSYNC_GUIDED=1 是給自動測試用的
+    var piped = Console.IsInputRedirected;
+    if (piped && Environment.GetEnvironmentVariable("AILOCALSYNC_GUIDED") != "1") return await RunAsync(config);
+
+    Console.WriteLine("AiLocalSync：把這台電腦上你指定的資料夾開放給 AiLocal 網頁（讀取、寫回、自動檢查）");
+    Console.WriteLine();
+    if (config.Server.Length == 0)
+    {
+        Console.WriteLine("這個程式還沒有伺服器的設定。建議改從 AiLocal 網頁的「🔗 連接我的電腦」下載，會自動帶入設定。");
+        Console.Write("伺服器網址（例如 http://192.168.1.10:8686）：");
+        var server = (Console.ReadLine() ?? "").Trim();
+        if (server.Length == 0) throw new ArgumentException("沒有輸入伺服器網址");
+        var code = Setup(config, ["--server", server]);
+        if (code != 0) return code;
+        Console.WriteLine();
+    }
+
+    if (config.Folders.Count == 0)
+    {
+        while (config.Folders.Count == 0)
+            if (!AddFolderGuided(config)) Console.WriteLine("至少要開放一個資料夾才能使用。");
+    }
+    else
+    {
+        Console.WriteLine("目前開放的資料夾：");
+        foreach (var f in config.Folders)
+            Console.WriteLine($"  {f.Name}  →  {f.Path}（{(f.Writable ? "可讀寫" : "唯讀")}{(f.AllowRun ? "，可執行檢查" : "")}）");
+        if (WantsToAddFolder(piped))
+            while (AddFolderGuided(config) && Guided.AskYesNo("還要再開放一個資料夾嗎？", false)) { }
+    }
+
+    if (exe.Length > 0 && Guided.InstallCopy(exe, payloadStart, Console.WriteLine) is not null && setup is { ApiKey.Length: > 0 })
+        Console.WriteLine($"你下載的檔案（{exe}）裡附有你的 API Key，現在可以刪除；請不要把它傳給別人。");
+    Console.WriteLine();
+
+    var result = await RunAsync(config);
+    if (result != 0)
+    {
+        Console.WriteLine("連線沒有成功。請確認這台電腦開得了伺服器的網頁、API Key 沒有被停用；要重新設定請從網頁再下載一次。");
+        PauseBeforeClose();
+    }
+    return result;
+}
+
+// 已經有資料夾時：等幾秒讓使用者決定要不要再加一個，不按就直接連線（捷徑每次開都不用多按一次）
+static bool WantsToAddFolder(bool piped)
+{
+    if (piped)
+    {
+        Console.WriteLine("要再開放一個資料夾請輸入 A，直接按 Enter 開始連線：");
+        return (Console.ReadLine() ?? "").Trim().Equals("a", StringComparison.OrdinalIgnoreCase);
+    }
+    Console.Write("5 秒後開始連線；要再開放一個資料夾請按 A，要馬上連線請按其他鍵 ");
+    var until = DateTime.UtcNow.AddSeconds(5);
+    while (DateTime.UtcNow < until)
+    {
+        if (Console.KeyAvailable)
+        {
+            var key = Console.ReadKey(intercept: true);
+            Console.WriteLine();
+            return key.Key == ConsoleKey.A;
+        }
+        Thread.Sleep(100);
+    }
+    Console.WriteLine();
+    return false;
+}
+
+// 問一個要開放的資料夾並存進設定。使用者沒有輸入路徑時回傳 false。
+static bool AddFolderGuided(SyncConfig config)
+{
+    while (true)
+    {
+        Console.WriteLine("把要開放的資料夾從檔案總管拖進這個視窗（或貼上完整路徑），再按 Enter：");
+        // 輸入已經結束（視窗被關掉、或導向的輸入讀完了）：不要一直重問
+        var line = Console.ReadLine() ?? throw new InvalidOperationException("沒有輸入，已取消。");
+        var input = Guided.CleanPath(line);
+        if (input.Length == 0) return false;
+        string path;
+        try
+        {
+            path = SyncConfig.NormalizeFolderPath(input);
+            if (!Directory.Exists(path)) throw new ArgumentException($"找不到資料夾：{path}");
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException)
+        {
+            Console.WriteLine("這個路徑不能開放：" + ex.Message);
+            continue;
+        }
+        var existing = config.Folders.FirstOrDefault(f => f.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
+        var name = existing?.Name ?? Guided.SuggestName(path, config.Folders.Select(f => f.Name));
+        var writable = Guided.AskYesNo("允許 AI 把改好的檔案寫回這個資料夾嗎？（覆寫前會自動備份）", true);
+        var allowRun = Guided.AskYesNo("允許在這個資料夾自動建置與測試嗎？（網頁的「自主模式」需要）", false)
+            && ConfirmAllowRun(name, path, writable, false);
+        config.Folders.RemoveAll(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        config.Folders.Add(new FolderConfig { Name = name, Path = path, Writable = writable, AllowRun = allowRun, Checks = existing?.Checks ?? [] });
+        config.Save();
+        Console.WriteLine($"已開放「{name}」→ {path}（{(writable ? "可讀寫" : "唯讀")}{(allowRun ? "，允許執行檢查指令" : "")}）");
+        Console.WriteLine();
+        return true;
+    }
 }
 
 static void Usage() => Console.WriteLine("""

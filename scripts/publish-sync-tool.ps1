@@ -1,6 +1,7 @@
 ﻿# 建置 AiLocalSync（使用者電腦上執行的小程式），放到閘道的 wwwroot\downloads，讓「連接我的電腦」頁面提供下載。
 # install.ps1、update-gateway.ps1 與 update-server.ps1 -WebOnly 都會呼叫；也可以單獨執行（不需要系統管理員）。
-# 產生 AiLocalSync.exe（單一檔案，使用者電腦要有 .NET 8 執行階段）與 AiLocalSync.json（版本、大小、SHA256）。
+# 產生 AiLocalSync.exe（單一檔案、內含 .NET 執行階段，使用者不用另外安裝任何東西，約 35 MB）與 AiLocalSync.json（版本、大小、SHA256）。
+# 網頁下載時會把伺服器位址與 API Key 附在檔案最後面（見 tools\AiLocalSync\Guided.cs 的 EmbeddedSetup）。
 param(
     [string]$OutDir = 'C:\AiLocal\gateway\wwwroot\downloads',
     [string]$RepoRoot = '',
@@ -25,7 +26,7 @@ try {
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
     $env:DOTNET_NOLOGO = '1'
     $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1 會把 stderr 的訊息當成錯誤
-    $output = & $Dotnet publish $project -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=none -o $buildDir 2>&1
+    $output = & $Dotnet publish $project -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -o $buildDir 2>&1
     $code = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'
     if ($code -ne 0) {

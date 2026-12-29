@@ -33,10 +33,17 @@
 
 ## 工具的用法
 
-建置成單一執行檔（需要 .NET 8 SDK；使用者電腦要有 .NET 8 Runtime，或把 `--self-contained` 改成 `true`）：
+**最簡單的方式**：在閘道的「🔗 連接我的電腦」頁填入 API Key，下載已經帶好設定的 `AiLocalSync.exe`，按兩下，把要開放的資料夾拖進視窗。不用安裝 .NET，也不用打指令。
+
+- 網頁先用填入的位址與 Key 向伺服器確認，沒問題才把設定接在執行檔後面（一行 `#AILOCALSYNC-SETUP#＜base64 的 JSON＞#END#`）交給瀏覽器下載。
+- 程式不加參數執行時走引導流程（`Guided.cs`）：讀出附帶的設定、Key 改用 DPAPI 加密存進設定檔、問要開放的資料夾（要不要寫回、要不要允許檢查指令），再把**不含 Key** 的副本裝到 `%LOCALAPPDATA%\AiLocalSync` 並在桌面建立捷徑。
+- 下載的那個檔案裡有明碼的 Key：用完可以刪除，不要傳給別人。
+- 執行檔沒有簽章，Windows SmartScreen 會顯示「Windows 已保護您的電腦」，要按「其他資訊」→「仍要執行」。
+
+下面是用指令設定的方式（進階）。自己建置（需要 .NET 8 SDK；內含執行階段，約 35 MB）：
 
 ```powershell
-dotnet publish tools/AiLocalSync -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o dist/AiLocalSync
+dotnet publish tools/AiLocalSync -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o dist/AiLocalSync
 ```
 
 在使用者的電腦上：

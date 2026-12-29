@@ -56,6 +56,39 @@ Check("機密檔：.env.local", PathGuard.IsSensitiveFile(".env.local"));
 Check("機密檔：server.PFX", PathGuard.IsSensitiveFile("server.PFX"));
 Check("不是機密檔：environment.ts", !PathGuard.IsSensitiveFile("environment.ts"));
 
+// 引導流程（按兩下執行）用到的小工具，以及網頁附在下載檔後面的設定
+{
+    Check("拖曳的路徑去掉引號", Guided.CleanPath("  \"C:\\My Proj\"  ") == "C:\\My Proj");
+    Check("名稱取資料夾名稱", Guided.SuggestName(@"C:\Work\My App", []) == "My App");
+    Check("名稱重複時加序號", Guided.SuggestName(@"C:\Work\app\", ["app", "APP-2"]) == "app-3");
+    Check("特殊字元換掉後是合法名稱", SyncConfig.IsValidFolderName(Guided.SuggestName(@"C:\Work\a+b(c)!", [])));
+    Check("磁碟根目錄也給得出名稱", SyncConfig.IsValidFolderName(Guided.SuggestName(@"D:\", [])));
+
+    var exeFile = Path.Combine(Path.GetTempPath(), "ailocalsync-embed-" + Guid.NewGuid().ToString("N") + ".bin");
+    try
+    {
+        var body = new byte[20000];
+        new Random(1).NextBytes(body);
+        File.WriteAllBytes(exeFile, body);
+        Check("沒有附加設定時是 null", EmbeddedSetup.Read(exeFile, out _) is null);
+        var json = "{\"server\":\"http://192.168.1.20:8686\",\"apiKey\":\"sk-local-test\",\"name\":\"\"}";
+        File.AppendAllText(exeFile, "\n" + EmbeddedSetup.Marker + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(json)) + EmbeddedSetup.End + "\n", System.Text.Encoding.ASCII);
+        var embedded = EmbeddedSetup.Read(exeFile, out var payloadAt);
+        Check("讀到附加的伺服器與 Key", embedded is { Server: "http://192.168.1.20:8686", ApiKey: "sk-local-test", DeviceName: "" });
+        Check("附加內容從原本的檔案結尾開始", payloadAt == body.Length);
+        File.WriteAllBytes(exeFile, body);
+        File.AppendAllText(exeFile, "\n" + EmbeddedSetup.Marker + "不是base64" + EmbeddedSetup.End, System.Text.Encoding.UTF8);
+        Check("格式不對的附加內容被忽略", EmbeddedSetup.Read(exeFile, out _) is null);
+        File.WriteAllBytes(exeFile, body);
+        File.AppendAllText(exeFile, EmbeddedSetup.Marker + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("{\"apiKey\":\"x\"}")) + EmbeddedSetup.End, System.Text.Encoding.ASCII);
+        Check("沒有伺服器位址的附加內容被忽略", EmbeddedSetup.Read(exeFile, out _) is null);
+    }
+    finally
+    {
+        File.Delete(exeFile);
+    }
+}
+
 // ---------- 2. 實際檔案系統 ----------
 var temp = Path.Combine(Path.GetTempPath(), "ailocalsync-test-" + Guid.NewGuid().ToString("N")[..8]);
 var rootDir = Path.Combine(temp, "root");

@@ -9,6 +9,9 @@ var runEl = document.getElementById('optRun');
 var keyEl = document.getElementById('key');
 var hintEl = document.getElementById('addrHint');
 var statusEl = document.getElementById('deviceStatus');
+var dlStatusEl = document.getElementById('downloadStatus');
+var SETUP_MARKER = '#AILOCALSYNC-SETUP#';   // 和 tools/AiLocalSync/Guided.cs 的 EmbeddedSetup 一致
+var SETUP_END = '#END#';
 var isLocalPage = /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(location.hostname);
 var EXE = '$env:LOCALAPPDATA\\AiLocalSync\\AiLocalSync.exe';
 
@@ -59,32 +62,79 @@ function loadInfo() {
   }).catch(function () { /* 沒有 Key 時讀不到位址清單，保留輸入框的內容即可 */ });
 }
 
-/** 下載檔的版本與雜湊；伺服器還沒放上程式時提醒。 */
+/** 下載檔的版本與大小；伺服器還沒放上程式時提醒。 */
 function loadDownloadInfo() {
   var el = document.getElementById('downloadInfo');
   fetch('downloads/AiLocalSync.json', { cache: 'no-store' }).then(function (res) {
     if (!res.ok) throw new Error(String(res.status));
     return res.json();
   }).then(function (info) {
-    el.textContent = '';
-    var a = document.createElement('a');
-    a.href = 'downloads/AiLocalSync.exe';
-    a.setAttribute('download', 'AiLocalSync.exe');
-    a.textContent = '直接下載 AiLocalSync.exe';
-    el.appendChild(document.createTextNode('也可以'));
-    el.appendChild(a);
-    el.appendChild(document.createTextNode('（瀏覽器可能會警告這是不常下載的程式）。版本 ' + (info.version || '?') +
-      '，' + formatBytes(info.size) + '，SHA256 ' + String(info.sha256 || '').slice(0, 16) + '…'));
+    el.textContent = '版本 ' + (info.version || '?') + '，' + formatBytes(info.size);
   }).catch(function () {
-    el.className = 'warn';
-    el.textContent = '這台伺服器還沒有放上 AiLocalSync 的下載檔。請伺服器管理者在專案資料夾執行 scripts\\update-server.ps1 -WebOnly（或重新執行 install.cmd）。';
+    document.getElementById('btnDownload').disabled = true;
+    dlStatusEl.className = 'test-result error';
+    dlStatusEl.textContent = '這台伺服器還沒有放上 AiLocalSync 的下載檔。請伺服器管理者在專案資料夾執行 scripts\\update-server.ps1 -WebOnly（或重新執行 install.cmd）。';
   });
+}
+
+function isLoopbackUrl(url) {
+  try { return /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(new URL(url).hostname); } catch (e) { return false; }
+}
+
+/** 附在執行檔後面的設定：程式第一次執行時讀出來，Key 會改用 Windows 的加密存放。 */
+function setupTrailer(serverUrl, apiKey) {
+  var json = JSON.stringify({ server: serverUrl, apiKey: apiKey, name: '' });
+  var bytes = new TextEncoder().encode(json);
+  var bin = '';
+  bytes.forEach(function (b) { bin += String.fromCharCode(b); });
+  return '\n' + SETUP_MARKER + btoa(bin) + SETUP_END + '\n';
+}
+
+/** 先用填入的位址與 Key 向伺服器確認，沒問題才把設定附在程式後面交給瀏覽器下載。 */
+function downloadConfigured() {
+  var btn = document.getElementById('btnDownload');
+  var s = server();
+  var apiKey = keyEl.value.trim();
+  function fail(text) { dlStatusEl.className = 'test-result error'; dlStatusEl.textContent = '✖ ' + text; btn.disabled = false; }
+  dlStatusEl.className = 'test-result';
+  if (!/^https?:\/\/[^\s/]+/i.test(s)) { fail('伺服器位址要以 http:// 或 https:// 開頭。'); return; }
+  if (!apiKey && !isLoopbackUrl(s)) { fail('請先填入你的 API Key（向伺服器管理者索取）。只有程式和伺服器在同一台電腦、位址用 localhost 時才能留空。'); return; }
+  btn.disabled = true;
+  dlStatusEl.textContent = '檢查位址與 Key …';
+  // 一律打要寫進程式的那個位址：這樣位址打錯、或 Key 不對，現在就會知道
+  var headers = apiKey ? { Authorization: 'Bearer ' + apiKey } : {};
+  fetch(s + '/gateway/sync/devices', { headers: headers, cache: 'no-store' }).then(function (res) {
+    if (res.status === 401 || res.status === 403) throw new Error('API Key 不正確，或已經被停用。');
+    if (res.status === 429) throw new Error('驗證失敗次數過多，這台電腦被暫時鎖定，請 15 分鐘後再試。');
+    if (res.status === 404) throw new Error('這台伺服器的版本還不支援 AiLocalSync，請管理者更新。');
+    if (!res.ok) throw new Error('伺服器回應錯誤（' + res.status + '）。');
+    dlStatusEl.textContent = 'Key 沒問題，準備下載檔 …';
+    return fetch('downloads/AiLocalSync.exe', { cache: 'no-store' });
+  }, function () {
+    throw new Error('連不到 ' + s + '，請確認位址正確、這台電腦開得了那個網址。');
+  }).then(function (res) {
+    if (!res.ok) throw new Error('伺服器上沒有下載檔（' + res.status + '）。');
+    return res.arrayBuffer();
+  }).then(function (buf) {
+    var blob = new Blob([buf, setupTrailer(s, apiKey)], { type: 'application/octet-stream' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'AiLocalSync.exe';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
+    dlStatusEl.className = 'test-result ok';
+    dlStatusEl.textContent = '✔ 已開始下載 AiLocalSync.exe（已帶入 ' + s + (apiKey ? ' 與你的 Key' : '') + '）。接著做下面的步驟 ②。';
+    btn.disabled = false;
+    loadDevices();
+  }).catch(function (err) { fail(err.message); });
 }
 
 function cell(text) { var td = document.createElement('td'); td.textContent = text; return td; }
 
 function loadDevices() {
-  statusEl.textContent = '讀取中…';
+  if (!statusEl.textContent) statusEl.textContent = '讀取中…';
   fetchJson(settings(), '/gateway/sync/devices').then(function (data) {
     var list = (data && data.devices) || [];
     var rows = document.getElementById('deviceRows');
@@ -107,10 +157,11 @@ function loadDevices() {
     document.getElementById('deviceWrap').hidden = !list.length;
     statusEl.textContent = list.length ? '有 ' + list.length + ' 台裝置連線中。'
       : '目前沒有裝置連線。完成上面的步驟、看到程式顯示「已連線」後，按「重新整理」。';
+    if (list.length) clearInterval(pollTimer);
   }).catch(function (err) {
     document.getElementById('deviceWrap').hidden = true;
     statusEl.textContent = err.status === 404 ? '這台伺服器的版本還不支援 AiLocalSync，請管理者更新。'
-      : err.status === 401 || err.status === 403 ? '需要 API Key 才能讀取清單（填在上面的欄位）。'
+      : err.status === 401 || err.status === 403 ? '填入 API Key 後才能讀取清單。'
         : '讀取失敗：' + err.message;
   });
 }
@@ -121,6 +172,7 @@ keyEl.value = loadSettings().apiKey || '';
 [writeEl, runEl].forEach(function (el) { el.addEventListener('change', render); });
 keyEl.addEventListener('change', function () { loadInfo(); loadDevices(); });
 document.getElementById('btnRefresh').addEventListener('click', loadDevices);
+document.getElementById('btnDownload').addEventListener('click', downloadConfigured);
 
 document.querySelectorAll('[data-copy]').forEach(function (btn) {
   btn.addEventListener('click', function () {
@@ -131,6 +183,9 @@ document.querySelectorAll('[data-copy]').forEach(function (btn) {
     });
   });
 });
+
+// 使用者在另一個視窗操作程式：每 5 秒看一次，連上就停
+var pollTimer = setInterval(function () { if (!document.hidden) loadDevices(); }, 5000);
 
 markNav();
 render();
