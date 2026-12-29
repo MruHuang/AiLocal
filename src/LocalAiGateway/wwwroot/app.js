@@ -5,11 +5,12 @@ import {
 } from './common.js';
 import {
   codeFiles, chatFiles, mergeFiles, makeZip, estimateMessages, fitHistory, replyReserve, writableFiles, checkProblems,
-  unmetExpectations
+  unmetExpectations, planSyncChecks, syncCheckProblems, syncCheckSummary
 } from './chat-core.js';
 import {
-  pickFolder, chooseFolderFiles, writeBack, canWriteBack, writeFilesDirect, findCheckPages, runPageCheck
+  pickFolder, chooseFolderFiles, writeBack, canWriteBack, canWrite, writeFilesDirect, findCheckPages, runPageCheck
 } from './folder.js';
+import { syncChecksInfo, syncRunChecks } from './sync-folder.js';
 
 var STORE_CHATS = 'ailocal.chats';
 
@@ -144,7 +145,7 @@ function createState() {
 
 function getEls() {
   var ids = ['sidebar', 'btnNewChat', 'chatList', 'statusText', 'btnSettings', 'btnToggleSidebar', 'selModel',
-    'selPreset', 'chkThink', 'thinkWrap', 'loadedInfo', 'messages', 'composer', 'attachments', 'txtInput', 'fileInput', 'btnFolder', 'dirInput', 'autoWrap', 'chkAuto', 'txtExpect',
+    'selPreset', 'chkThink', 'thinkWrap', 'loadedInfo', 'messages', 'composer', 'attachments', 'txtInput', 'fileInput', 'btnFolder', 'dirInput', 'autoWrap', 'chkAuto', 'txtExpect', 'txtCheckUrl',
     'btnStop', 'btnSend', 'dlgSettings', 'settingsForm', 'setServer', 'setKey', 'setTemp', 'setCustomPrompt',
     'btnCancelSettings', 'powerBox', 'powerState', 'btnPower', 'btnUnload', 'chkWeb'];
   var els = {};
@@ -302,7 +303,7 @@ function createMetaEl(msg, state, els) {
     }
 
     // 寫回資料夾：這次開啟網頁後附加過資料夾、瀏覽器支援，而且回答裡有檔名明確又完整的檔案
-    var back = state && state.folder && state.folder.handle ? writableFiles(files) : [];
+    var back = state && canWrite(state.folder) ? writableFiles(files) : [];
     if (back.length) {
       var folder = state.folder;
       meta.appendChild(metaButton('💾 寫回「' + folder.name + '」（' + back.length + ' 個檔案）',
@@ -528,7 +529,7 @@ function powerAction(state, els, action, busyText) {
  */
 function autoStep(state, els, chat, reply) {
   var folder = state.folder;
-  if (!folder || !folder.handle) return;
+  if (!canWrite(folder)) return;
   function report(ok, text) {
     reply.check = { ok: ok, text: text };
     persistChats(state);
@@ -542,48 +543,96 @@ function autoStep(state, els, chat, reply) {
     return;
   }
   var round = state.auto.round + 1;
+  var expect = els.txtExpect.value.trim();
+  var url = els.txtCheckUrl.value.trim();
+
+  // 檢查期間可以按「停止」（建置和測試可能要幾分鐘）
+  var controller = new AbortController();
+  state.controller = controller;
+  els.btnStop.hidden = false;
+  els.btnSend.disabled = true;
   els.statusText.textContent = '🤖 自主模式：寫回並檢查中…';
+  function release() {
+    if (state.controller === controller) {
+      state.controller = null;
+      els.btnStop.hidden = true;
+      els.btnSend.disabled = false;
+      els.statusText.textContent = '已連線，共 ' + state.models.length + ' 個模型';
+    }
+  }
+
   writeFilesDirect(folder, files).then(function (w) {
     var wrote = '已寫回 ' + w.written.length + ' 個檔案' + (w.written.length ? '（' + w.written.join('、') + '）' : '（內容和資料夾裡的相同）') +
       (w.backup ? '，原本的內容備份在 ' + w.backup : '');
     return findCheckPages(folder, files.map(function (f) { return f.name; })).then(function (pages) {
-      if (!pages.length) {
-        report(true, '🤖 ' + wrote + '。資料夾裡沒有可以直接開啟的網頁（index.html），這類專案的建置與執行檢查要靠 AiLocalSync。');
-        return;
-      }
+      // 1. 靜態網頁：在這個瀏覽器的沙箱裡開啟
       return pages.reduce(function (p, page) {
         return p.then(function (results) { return runPageCheck(folder, page).then(function (r) { return results.concat([r]); }); });
       }, Promise.resolve([])).then(function (results) {
-        // 通過條件只看第一個頁面（index.html 或這次改的頁面）
-        var expect = els.txtExpect.value.trim();
+        if (controller.signal.aborted) throw Object.assign(new Error('已停止'), { name: 'AbortError' });
+        // 通過條件看第一個頁面（index.html 或這次改的頁面）；沒有靜態頁面時改看 AiLocalSync 開啟的網址
         if (expect && results.length && !results[0].timedOut) results[0].unmet = unmetExpectations(results[0].text, expect);
-        var shown = results.length ? String(results[0].text || '').replace(/\s+/g, ' ').slice(0, 120) : '';
-        var problems = checkProblems(results);
+        var shown = results.length ? String(results[0].text || '') : null;
         var external = results.reduce(function (a, r) { return a.concat(r.external || []); }, []);
-        if (!problems) {
-          report(true, '🤖 ✔ 自主檢查通過（第 ' + round + ' 輪）：' + wrote + '；開啟 ' + pages.join('、') + ' 沒有錯誤' +
-            (expect ? '，也符合通過條件' : '') + '。\n頁面顯示的文字：「' + shown + '」' +
-            '\n只確認了頁面剛載入時的狀態' + (expect ? '' : '（沒有指定通過條件，所以只看有沒有錯誤訊息）') + '，按鈕點了之後的行為沒有測。');
-          return;
-        }
-        if (round > MAX_AUTO_ROUNDS) {
-          report(false, '🤖 已自動修正 ' + MAX_AUTO_ROUNDS + ' 輪仍有問題，先停下來：' + wrote + '\n' + problems);
-          return;
-        }
-        report(false, '🤖 第 ' + round + ' 輪檢查發現問題，已請模型修正：\n' + problems);
-        state.auto.round = round;
-        state.auto.sending = true;
-        els.txtInput.value = '【自動檢查】我已經把你給的檔案存到資料夾並用瀏覽器開啟，發現以下問題：\n\n' + problems +
-          (external.length ? '\n\n（頁面另外引用了外部網址：' + external.slice(0, 5).join('、') + '）' : '') +
-          '\n\n請找出原因並修正，然後貼出修改後的完整檔案（每個檔案前面用一行寫出檔名，沒有改的檔案不用貼）。';
-        els.btnSend.click();
+        var did = pages.length ? ['開啟 ' + pages.join('、')] : [];
+        var problems = [checkProblems(results)];
+
+        // 2. AiLocalSync：建置、測試、連到開發伺服器的網址
+        var syncJob = !folder.sync ? Promise.resolve('') : syncChecksInfo(folder).then(function (info) {
+          var plan = planSyncChecks(info, url);
+          if (!plan.length) {
+            return info && !info.allowRun ? '這個資料夾沒有開放執行指令：要自動建置與測試，請在那台電腦執行 AiLocalSync allow-run。' : '';
+          }
+          els.statusText.textContent = '🤖 自主模式：在那台電腦執行 ' + plan.map(function (c) { return c.name || c.type; }).join('、') + ' …';
+          return syncRunChecks(folder, plan, controller.signal).then(function (res) {
+            problems.push(syncCheckProblems(res.results, pages.length ? '' : expect));
+            did.push(syncCheckSummary(res.results));
+            if (shown === null) {
+              var page = (res.results || []).filter(function (r) { return r.type === 'page' && r.bodyText !== undefined; })[0];
+              if (page) shown = String(page.bodyText);
+            }
+            return '';
+          });
+        });
+
+        return syncJob.then(function (note) {
+          var all = problems.filter(Boolean).join('\n\n');
+          if (!did.length) {
+            report(true, '🤖 ' + wrote + '。沒有可以自動檢查的項目' +
+              (folder.sync ? '（資料夾裡沒有 index.html，也沒有填檢查網址）。' + note
+                : '：資料夾裡沒有可以直接開啟的網頁（index.html）。建置、執行或連到伺服器的檢查要用 AiLocalSync 開放的資料夾。'));
+            return;
+          }
+          if (!all) {
+            report(true, '🤖 ✔ 自主檢查通過（第 ' + round + ' 輪）：' + wrote + '；' + did.join('；') + ' 都沒有問題' +
+              (expect && shown !== null ? '，也符合通過條件' : '') + '。' +
+              (shown !== null ? '\n頁面顯示的文字：「' + shown.replace(/\s+/g, ' ').slice(0, 120) + '」' : '') +
+              '\n' + (shown !== null ? '頁面只確認了剛載入時的狀態' + (expect ? '' : '（沒有指定通過條件，所以只看有沒有錯誤）') + '，按鈕點了之後的行為沒有測。' : '') +
+              (note ? '\n' + note : ''));
+            return;
+          }
+          if (round > MAX_AUTO_ROUNDS) {
+            report(false, '🤖 已自動修正 ' + MAX_AUTO_ROUNDS + ' 輪仍有問題，先停下來：' + wrote + '\n' + all);
+            return;
+          }
+          report(false, '🤖 第 ' + round + ' 輪檢查發現問題，已請模型修正：\n' + all);
+          state.auto.round = round;
+          state.auto.sending = true;
+          release();
+          els.txtInput.value = '【自動檢查】我已經把你給的檔案存到資料夾並實際執行檢查，發現以下問題：\n\n' + all +
+            (external.length ? '\n\n（頁面另外引用了外部網址：' + external.slice(0, 5).join('、') + '）' : '') +
+            (w.written.length ? '\n\n這一輪存進資料夾的檔案：' + w.written.map(function (n) {
+              return n + ((w.created || []).indexOf(n) >= 0 ? '（新增的檔案）' : '（覆寫）');
+            }).join('、') + '。' + ((w.created || []).length
+              ? '新增的檔案如果不是你要建立的（例如檔名寫錯），它還留在資料夾裡、會一起被建置：請用原本的檔名重貼，並把多餘的檔案內容改成只有一行註解。' : '') : '') +
+            '\n\n請找出原因並修正，然後貼出修改後的完整檔案（每個檔案前面用一行寫出檔名，沒有改的檔案不用貼）。';
+          els.btnSend.click();
+        });
       });
     });
   }).catch(function (err) {
-    report(false, '🤖 自主模式停止：' + err.message);
-  }).then(function () {
-    if (!state.controller) els.statusText.textContent = '已連線，共 ' + state.models.length + ' 個模型';
-  });
+    report(false, err.name === 'AbortError' ? '🤖 已停止檢查。' : '🤖 自主模式停止：' + err.message);
+  }).then(release);
 }
 
 function sendMessage(state, els, refresh) {
@@ -960,7 +1009,7 @@ function bindEvents(state, els) {
   els.btnStop.addEventListener('click', function () { if (state.controller) state.controller.abort(); });
   els.btnFolder.title += canWriteBack() ? '；之後可以把 AI 改好的檔案直接寫回這個資料夾' : '';
   els.btnFolder.addEventListener('click', function () {
-    pickFolder(els.dirInput).then(function (folder) {
+    pickFolder(els.dirInput, state.settings).then(function (folder) {
       if (!folder) return;
       var contextLength = contextFor(state, state.settings.model);
       var chat = currentChat(state);
@@ -968,11 +1017,12 @@ function bindEvents(state, els) {
       return chooseFolderFiles(folder, budget).then(function (files) {
         if (!files.length) return;
         state.folder = folder;
-        els.autoWrap.hidden = !folder.handle;
+        els.autoWrap.hidden = !canWrite(folder);
+        els.txtCheckUrl.hidden = !(state.auto.on && folder.sync);
         files.forEach(function (f) { state.attachments.push(f); });
         renderAttachments(state, els);
         // 已經顯示的回答補上「寫回」按鈕
-        if (folder.handle) renderMessages(state, els);
+        if (canWrite(folder)) renderMessages(state, els);
         els.txtInput.focus();
       });
     }).catch(function (err) { alert('無法讀取資料夾：' + err.message); });
@@ -987,6 +1037,7 @@ function bindEvents(state, els) {
     state.auto.on = els.chkAuto.checked;
     state.auto.round = 0;
     els.txtExpect.hidden = !state.auto.on;
+    els.txtCheckUrl.hidden = !(state.auto.on && state.folder && state.folder.sync);
   });
 
   els.fileInput.addEventListener('change', function () {

@@ -3,9 +3,10 @@
 // 寫回：只有 Chrome／Edge 在 https 或 localhost 才有的 File System Access API（showDirectoryPicker）；
 //       有這個功能時讀取也改用它，之後同一個資料夾可以直接把 AI 改好的檔案寫回去。
 import {
-  isIgnoredDir, folderSkipReason, tokensForSize, folderTreeText, langForPath, writableFiles, buildCheckPage
+  isIgnoredDir, folderSkipReason, tokensForSize, folderTreeText, langForPath, writableFiles, alignToFolder, buildCheckPage
 } from './chat-core.js';
 import { formatBytes } from './common.js';
+import { listSyncFolders, openSyncFolder, syncRead, syncWrite } from './sync-folder.js';
 
 var MAX_ENTRIES = 5000;
 
@@ -77,8 +78,55 @@ function pickWithInput(input) {
 }
 
 /** 讓使用者選一個資料夾。回傳 { name, handle, entries: [{ path, size, file }] }，取消時是 null。 */
-export function pickFolder(input) {
+/** 這個資料夾能不能寫回：瀏覽器給了控制代碼，或是 AiLocalSync 開放成可寫的資料夾。 */
+export function canWrite(folder) {
+  return !!(folder && (folder.handle || (folder.sync && folder.sync.writable)));
+}
+
+function pickBrowser(input) {
   return canWriteBack() ? pickWithHandle() : pickWithInput(input);
+}
+
+/** 有 AiLocalSync 的裝置連線時，先問要用哪一個來源。回傳 'browser'、清單裡的一項，或 null（取消）。 */
+function chooseSource(list) {
+  return new Promise(function (resolve) {
+    var dlg = openDialog('', '附加資料夾');
+    dlg.appendChild(el('p', 'note', '「AiLocalSync」是在那台電腦上執行的小程式開放的資料夾：可以寫回，開放執行的還能自動建置與測試。'));
+    var box = el('div', 'folder-sources');
+    var choice = null;
+    function add(label, sub, value) {
+      var btn = el('button', 'btn', label);
+      btn.type = 'button';
+      if (sub) btn.appendChild(el('span', 'sub', sub));
+      btn.addEventListener('click', function () { choice = value; dlg.close(); });
+      box.appendChild(btn);
+    }
+    add('💻 這台電腦上的資料夾', canWriteBack() ? '由瀏覽器選擇，可以寫回' : '由瀏覽器選擇，只能讀取', 'browser');
+    list.forEach(function (item) {
+      add('🔗 ' + item.root + '（' + item.deviceName + '）',
+        (item.writable ? '可以寫回' : '唯讀') + (item.allowRun ? '，可以自動建置與測試' : ''), item);
+    });
+    dlg.appendChild(box);
+    var actions = el('div', 'dlg-actions');
+    var cancel = el('button', 'btn', '取消');
+    cancel.type = 'button';
+    cancel.addEventListener('click', function () { dlg.close(); });
+    actions.appendChild(cancel);
+    dlg.appendChild(actions);
+    dlg.addEventListener('close', function () { resolve(choice); });
+    dlg.showModal();
+  });
+}
+
+/** 讓使用者選一個資料夾（瀏覽器選擇，或 AiLocalSync 開放的）。取消時是 null。 */
+export function pickFolder(input, settings) {
+  return listSyncFolders(settings).then(function (list) {
+    if (!list.length) return pickBrowser(input);
+    return chooseSource(list).then(function (choice) {
+      if (!choice) return null;
+      return choice === 'browser' ? pickBrowser(input) : openSyncFolder(settings, choice);
+    });
+  });
 }
 
 function el(tag, className, text) {
@@ -249,7 +297,13 @@ function fileHandleAt(root, path, create) {
 }
 
 /** 讀資料夾裡的一個文字檔；不存在時回傳 null。 */
+/** 可以寫回的檔案，檔名對齊資料夾裡已有的路徑。 */
+function filesToWrite(folder, files) {
+  return alignToFolder(writableFiles(files), (folder.entries || []).map(function (e) { return e.path; }));
+}
+
 export function readFolderText(folder, path) {
+  if (folder.sync) return syncRead(folder, path);
   return fileHandleAt(folder.handle, path, false).then(function (fh) { return fh.getFile(); }).then(function (f) { return f.text(); },
     function () { return null; });
 }
@@ -258,15 +312,27 @@ var BACKUP_DIR = '.ailocal-backup';
 
 /**
  * 自主模式用：不逐次詢問，直接把檔案寫回資料夾。覆寫前把原本的內容存到 .ailocal-backup/<時間>/ 底下。
- * 回傳 Promise<{ written: [檔名], backup: 備份資料夾或空字串 }>。
+ * 回傳 Promise<{ written: [檔名], created: [其中原本不存在的檔名], backup: 備份資料夾或空字串 }>。
  */
 export function writeFilesDirect(folder, files) {
-  files = writableFiles(files);
+  files = filesToWrite(folder, files);
+  if (folder.sync) {
+    // 備份由 AiLocalSync 在那台電腦上做；先讀一次，內容相同就不寫，也取得寫回時要比對的雜湊
+    var done = [];
+    var fresh = [];
+    return files.reduce(function (p, f) {
+      return p.then(function () { return syncRead(folder, f.name); }).then(function (old) {
+        if (old === f.code) return;
+        return syncWrite(folder, f.name, f.code).then(function () { done.push(f.name); if (old == null) fresh.push(f.name); });
+      });
+    }, Promise.resolve()).then(function () { return { written: done, created: fresh, backup: done.length ? 'AiLocalSync 的 backups 資料夾' : '' }; });
+  }
   var d = new Date();
   function two(n) { return (n < 10 ? '0' : '') + n; }
   var stamp = d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + '-' + two(d.getHours()) + two(d.getMinutes()) + two(d.getSeconds());
   var backup = '';
   var written = [];
+  var created = [];
   var permission = folder.handle.requestPermission ? folder.handle.requestPermission({ mode: 'readwrite' }) : Promise.resolve('granted');
   return permission.then(function (state) {
     if (state !== 'granted') throw new Error('沒有取得寫入「' + folder.name + '」的權限');
@@ -280,10 +346,10 @@ export function writeFilesDirect(folder, files) {
         if (old === f.code) return;   // 內容沒變就不寫
         return fileHandleAt(folder.handle, f.name, true).then(function (fh) { return fh.createWritable(); })
           .then(function (w) { return w.write(f.code).then(function () { return w.close(); }); })
-          .then(function () { written.push(f.name); });
+          .then(function () { written.push(f.name); if (old == null) created.push(f.name); });
       });
     }, Promise.resolve());
-  }).then(function () { return { written: written, backup: backup }; });
+  }).then(function () { return { written: written, created: created, backup: backup }; });
 }
 
 /** 要開啟檢查的頁面：資料夾根目錄的 index.html，加上這次寫回的 HTML 檔（最多三個）。 */
@@ -344,20 +410,31 @@ export function runPageCheck(folder, page, timeoutMs) {
  * 要在按鈕的點擊事件裡呼叫（瀏覽器要求寫入權限時需要使用者的操作）。
  */
 export function writeBack(folder, files) {
-  files = writableFiles(files);
-  if (!folder || !folder.handle || !files.length) return Promise.resolve(0);
+  files = filesToWrite(folder, files);
+  if (!canWrite(folder) || !files.length) return Promise.resolve(0);
   var handle = folder.handle;
 
-  var permission = handle.requestPermission ? handle.requestPermission({ mode: 'readwrite' }) : Promise.resolve('granted');
+  function writeOne(f) {
+    if (folder.sync) return syncWrite(folder, f.name, f.code);
+    return fileHandleAt(handle, f.name, true).then(function (fh) { return fh.createWritable(); }).then(function (w) {
+      return w.write(f.code).then(function () { return w.close(); });
+    });
+  }
+
+  var permission = handle && handle.requestPermission ? handle.requestPermission({ mode: 'readwrite' }) : Promise.resolve('granted');
   return permission.then(function (state) {
     if (state !== 'granted') throw new Error('沒有取得寫入「' + folder.name + '」的權限');
-    return Promise.all(files.map(function (f) {
-      return fileHandleAt(handle, f.name, false).then(function () { return true; }, function () { return false; });
-    }));
+    // 讀得到就是已經存在（AiLocalSync 的資料夾順便取得寫回時要比對的雜湊）
+    return files.reduce(function (p, f) {
+      return p.then(function (list) {
+        return readFolderText(folder, f.name).then(function (old) { return list.concat([old != null]); });
+      });
+    }, Promise.resolve([]));
   }).then(function (exists) {
     return new Promise(function (resolve) {
       var dlg = openDialog('', '寫回資料夾：' + folder.name);
-      dlg.appendChild(el('p', 'note', '勾選的檔案會直接寫進你電腦上的這個資料夾。標示「覆寫」的檔案原本的內容會被取代，網頁無法復原；建議資料夾有版本控制（git）或先備份。'));
+      dlg.appendChild(el('p', 'note', folder.sync ? '勾選的檔案會經由 AiLocalSync 寫進那台電腦的資料夾。標示「覆寫」的檔案會先由 AiLocalSync 備份再取代。'
+        : '勾選的檔案會直接寫進你電腦上的這個資料夾。標示「覆寫」的檔案原本的內容會被取代，網頁無法復原；建議資料夾有版本控制（git）或先備份。'));
       var list = el('ul', 'folder-list');
       var rows = files.map(function (f, i) {
         var li = el('li');
@@ -395,9 +472,7 @@ export function writeBack(folder, files) {
         // 一個一個寫：其中一個失敗時知道已經寫了哪些
         picked.reduce(function (p, f) {
           return p.then(function () {
-            return fileHandleAt(handle, f.name, true).then(function (fh) { return fh.createWritable(); }).then(function (w) {
-              return w.write(f.code).then(function () { return w.close(); });
-            }).then(function () { written++; });
+            return writeOne(f).then(function () { written++; });
           });
         }, Promise.resolve()).then(function () {
           status.textContent = '✔ 已寫入 ' + written + ' 個檔案。';

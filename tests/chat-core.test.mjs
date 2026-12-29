@@ -3,7 +3,9 @@ import { inflateRawSync } from 'node:zlib';
 import {
   extractCodeBlocks, codeFiles, mergeFiles, inferNames, chatFiles, folderSkipReason, isIgnoredDir,
   langForPath, tokensForSize, folderTreeText, writableFiles, resolveRel, moduleImports, bundleModule,
-  buildCheckPage, checkHarness, checkProblems, cleanCheckMessage, unmetExpectations, safePath, crc32, makeZip, estimateTokens, estimateMessages, fitHistory, replyReserve
+  buildCheckPage, checkHarness, checkProblems, cleanCheckMessage, unmetExpectations, planSyncChecks,
+  syncCheckProblems, syncCheckSummary, safePath, crc32, makeZip, estimateTokens, estimateMessages, fitHistory, replyReserve,
+  alignToFolder
 } from '../src/LocalAiGateway/wwwroot/chat-core.js';
 
 let failed = 0;
@@ -208,6 +210,46 @@ eq(unmetExpectations('--', '現在時間，!--\n! undefined'), ['頁面上應該
 eq(unmetExpectations('abc', ''), [], '沒有條件');
 ok(checkProblems([{ page: 'i.html', errors: [], unmet: ['頁面上不應該出現「--」，但是出現了'], text: '--' }]).includes('不符合指定的條件：頁面上不應該出現「--」，但是出現了（目前頁面顯示的文字：「--」）'), '條件不符會列入問題');
 ok(checkProblems([{ page: 'a.html', errors: [], empty: true }]).includes('空白'), '空白頁');
+
+// ---------- 自主模式：AiLocalSync 的檢查 ----------
+const info = { allowRun: true, commands: [{ name: 'run-app', available: true }, { name: 'dotnet-test', available: true }, { name: 'dotnet-build', available: true }, { name: 'npm-test', available: false }],
+  page: { available: true }, limits: { maxChecksPerRequest: 10 } };
+eq(planSyncChecks(info, '').map(c => c.name), ['dotnet-build', 'dotnet-test', 'run-app'], '先建置再測試，略過不能用的');
+eq(planSyncChecks(info, 'http://localhost:5000/').slice(3), [{ type: 'http', url: 'http://localhost:5000/', retrySeconds: 20 }, { type: 'page', url: 'http://localhost:5000/', waitSeconds: 3 }], '有網址時加上回應與頁面檢查');
+eq(planSyncChecks(Object.assign({}, info, { allowRun: false }), 'http://localhost:5000/').map(c => c.type), ['http', 'page'], '沒有開放執行時只檢查網址');
+eq(planSyncChecks(Object.assign({}, info, { page: { available: false } }), 'http://x/').filter(c => c.type === 'page'), [], '沒有瀏覽器時不做頁面檢查');
+eq([planSyncChecks(null, 'http://x/'), planSyncChecks(info, 'localhost:5000').filter(c => c.type !== 'command')], [[], []], '舊版工具或不是網址');
+eq(syncCheckProblems([{ type: 'command', name: 'dotnet-build', passed: true }, { type: 'page', name: 'p', passed: true, bodyText: '現在時間 10:00' }], '現在時間'), '', '全部通過');
+const sp = syncCheckProblems([
+  { type: 'command', name: 'dotnet-build', passed: false, message: '結束代碼 1', output: 'Program.cs(4,40): error CS1002: 必須是 ;' },
+  { type: 'command', name: 'dotnet-test', skipped: true },
+  { type: 'http', name: 'http://localhost:5000/', passed: false, message: '狀態碼是 500，預期 200', body: 'boom' },
+  { type: 'page', name: 'http://localhost:5000/', passed: false, message: '有 1 個例外', bodyText: '--', exceptions: [{ message: 'TypeError: x is null', url: 'http://localhost:5000/js/app.js', line: 5 }], failedRequests: [{ url: 'http://localhost:5000/a.css', status: 404 }] }
+], '!--');
+ok(sp.includes('執行「dotnet-build」 沒有通過：結束代碼 1') && sp.includes('error CS1002'), '指令的輸出');
+ok(sp.includes('狀態碼是 500') && sp.includes('boom'), '網址的回應');
+ok(sp.includes('- 執行錯誤：TypeError: x is null（app.js 第 5 行）') && sp.includes('- 載入失敗：http://localhost:5000/a.css（404）'), '頁面的例外與失敗的請求');
+ok(sp.includes('不符合指定的條件：頁面上不應該出現「--」') && !sp.includes('dotnet-test'), '通過條件與略過的項目');
+ok(syncCheckProblems([{ type: 'http', name: 'u', passed: true, body: 'hello' }], 'world').includes('應該出現「world」'), '沒有頁面檢查時條件套用在回應內容');
+ok(syncCheckProblems([{ type: 'command', name: 'b', passed: false, message: 'x', output: 'A'.repeat(9000) + 'END' }]).length < 4000, '輸出只留結尾');
+eq(syncCheckSummary([{ name: 'dotnet-build', passed: true, durationMs: 2300 }, { name: 'dotnet-test', passed: false }, { name: 'x', skipped: true }]), '✔ dotnet-build（2.3 秒）、✖ dotnet-test、－ x', '摘要');
+
+// alignToFolder：多寫一層不存在的資料夾時對回已有的檔案
+{
+  const known = ['Program.cs', 'Calc.csproj', 'js/app.js'];
+  const r = alignToFolder([{ name: 'Calc/Program.cs', code: 'a' }, { name: 'js/app.js', code: 'b' }, { name: 'js/new.js', code: 'c' },
+    { name: 'lib/util.js', code: 'd' }, { name: 'proj/JS/App.js', code: 'e' }, { name: 'README.md', code: 'f' }], known);
+  eq(r.map(f => f.name), ['Program.cs', 'js/app.js', 'js/new.js', 'lib/util.js', 'js/app.js', 'README.md'], 'alignToFolder');
+  eq(r[0].code, 'a', 'alignToFolder 保留內容');
+}
+
+// 同一則回答貼兩次同一個檔案：下載時兩份都留，寫回以最後一份為準
+{
+  const twice = extractCodeBlocks('`a.js`\n```js\n1\n```\n`b.js`\n```js\nb\n```\n`a.js`\n```js\n2\n```');
+  eq(twice.map(b => b.name), ['a.js', 'b.js', 'a-2.js'], '重複檔名加序號');
+  eq(writableFiles(twice).map(f => [f.name, f.code.trim()]), [['b.js', 'b'], ['a.js', '2']], '寫回取最後一份');
+  eq(writableFiles(mergeFiles([twice])).map(f => f.name), ['b.js', 'a.js'], '合併後仍記得是同一個檔案');
+}
 
 console.log(failed ? failed + ' FAILED' : 'ALL PASSED');
 process.exit(failed ? 1 : 0);

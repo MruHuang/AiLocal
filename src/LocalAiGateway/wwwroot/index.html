@@ -77,6 +77,9 @@
           <input type="text" id="txtExpect" class="auto-expect" hidden aria-label="自主模式的通過條件"
             placeholder="通過條件（選填）：頁面上要出現的文字，用逗號分隔；!文字 表示不可以出現"
             title="自主模式檢查時，頁面上必須出現（或不可以出現）這些文字才算通過。只看頁面剛載入後顯示的文字。">
+          <input type="url" id="txtCheckUrl" class="auto-expect" hidden aria-label="自主模式要檢查的網址"
+            placeholder="檢查網址（選填）：專案開發伺服器的網址，例如 http://localhost:5000/"
+            title="AiLocalSync 會在那台電腦上連到這個網址：確認有回應，並用瀏覽器開啟檢查有沒有錯誤。伺服器要先自己開著。">
           <span class="spacer"></span>
           <button type="button" class="btn danger" id="btnStop" hidden>■ 停止</button>
           <button type="submit" class="btn primary" id="btnSend">送出</button>

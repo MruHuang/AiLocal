@@ -105,15 +105,19 @@ export function extractCodeBlocks(markdown) {
     }
     // 同一則回答裡重複的檔名：加上序號
     var key = name.toLowerCase();
+    var dupOf = '';
     if (used[key]) {
       used[key]++;
+      if (named) dupOf = name;
       var dot = name.lastIndexOf('.');
       var slash = name.lastIndexOf('/');
       name = dot > slash && dot > 0 ? name.slice(0, dot) + '-' + used[key] + name.slice(dot) : name + '-' + used[key];
     } else {
       used[key] = 1;
     }
-    return { lang: lang, name: name, code: code, named: named, partial: !!b.partial };
+    var block = { lang: lang, name: name, code: code, named: named, partial: !!b.partial };
+    if (dupOf) block.dupOf = dupOf;   // 同一則回答裡第二次貼出同一個檔案：下載時兩份都留，寫回時以這一份為準
+    return block;
   });
 }
 
@@ -136,6 +140,7 @@ export function mergeFiles(lists) {
       var key = f.named ? f.name.toLowerCase() : null;
       if (key && byName[key]) { byName[key].code = f.code; byName[key].partial = f.partial; return; }
       var copy = { lang: f.lang, name: f.name, code: f.code, named: f.named, partial: f.partial };
+      if (f.dupOf) copy.dupOf = f.dupOf;
       if (key) byName[key] = copy;
       order.push(copy);
     });
@@ -417,7 +422,45 @@ export function folderTreeText(paths, limit) {
  * 沒有檔名的區塊不知道要寫到哪裡，被截斷的區塊寫回去會弄壞檔案。
  */
 export function writableFiles(files) {
-  return files.filter(function (f) { return f.named && !f.partial && safePath(f.name) === f.name; });
+  var out = [];
+  files.forEach(function (f) {
+    if (!f.named || f.partial) return;
+    // 同一則回答把同一個檔案貼了兩次（先貼片段再貼完整版很常見）：寫回最後一份，不另外存成「檔名-2」
+    var name = f.dupOf || f.name;
+    if (safePath(name) !== name) return;
+    out = out.filter(function (o) { return o.name.toLowerCase() !== name.toLowerCase(); });
+    out.push(name === f.name ? f : { lang: f.lang, name: name, code: f.code, named: true, partial: false });
+  });
+  return out;
+}
+
+/**
+ * 模型有時會在檔名前面多寫一層資料夾名稱（例如把資料夾本身的名字當成子資料夾：Calc/Program.cs）。
+ * 開頭那一層在資料夾裡不存在、去掉後剛好是已經有的檔案時，改用已有的那個路徑，免得寫出重複的檔案。
+ * knownPaths 是資料夾裡現有檔案的相對路徑；比對不分大小寫。
+ */
+export function alignToFolder(files, knownPaths) {
+  var known = {};
+  var dirs = {};
+  (knownPaths || []).forEach(function (p) {
+    known[p.toLowerCase()] = p;
+    var parts = p.toLowerCase().split('/');
+    for (var i = 1; i < parts.length; i++) dirs[parts.slice(0, i).join('/')] = true;
+  });
+  return files.map(function (f) {
+    var parts = String(f.name || '').split('/');
+    if (parts.length < 2 || known[f.name.toLowerCase()] || dirs[parts[0].toLowerCase()]) return f;
+    for (var i = 1; i < parts.length; i++) {
+      var hit = known[parts.slice(i).join('/').toLowerCase()];
+      if (hit) {
+        var copy = {};
+        Object.keys(f).forEach(function (k) { copy[k] = f[k]; });
+        copy.name = hit;
+        return copy;
+      }
+    }
+    return f;
+  });
 }
 
 // ---------- 自主模式：在沙箱裡開啟靜態網頁檢查有沒有錯誤 ----------
@@ -622,4 +665,71 @@ export function checkProblems(results) {
     }
   });
   return lines.join('\n');
+}
+
+// ---------- 自主模式：AiLocalSync 的檢查（建置、測試、網址） ----------
+
+/**
+ * 依工具回報的能力決定要跑哪些檢查。info 是 GET …/checks 的回應，url 是使用者填的「檢查網址」（可空）。
+ * 順序：建置 → 測試 → 其他自訂指令 → 網址回應 → 用瀏覽器開啟網址。指令只能用工具端設定好的名稱。
+ */
+export function planSyncChecks(info, url) {
+  var checks = [];
+  if (!info) return checks;
+  var commands = (info.allowRun ? info.commands || [] : []).filter(function (c) { return c.available !== false; });
+  function rank(c) { return /build/i.test(c.name) ? 0 : /test/i.test(c.name) ? 1 : 2; }
+  commands.slice().sort(function (a, b) { return rank(a) - rank(b); }).forEach(function (c) {
+    checks.push({ type: 'command', name: c.name });
+  });
+  url = String(url || '').trim();
+  if (/^https?:\/\//i.test(url)) {
+    // 寫回檔案後開發伺服器可能正在重新啟動，所以給它一點時間
+    checks.push({ type: 'http', url: url, retrySeconds: 20 });
+    if (info.page && info.page.available) checks.push({ type: 'page', url: url, waitSeconds: 3 });
+  }
+  return checks.slice(0, (info.limits && info.limits.maxChecksPerRequest) || 10);
+}
+
+function tail(text, max) {
+  text = String(text || '').trim();
+  return text.length > max ? '…（前面省略）\n' + text.slice(text.length - max) : text;
+}
+
+/**
+ * 把 AiLocalSync 的檢查結果寫成給模型看的文字；全部通過時回傳空字串。
+ * expect 是使用者指定的通過條件，套用在頁面顯示的文字（沒有頁面檢查時套用在網址回應的內容）。
+ */
+export function syncCheckProblems(results, expect) {
+  var lines = [];
+  var pageText = null;
+  var httpBody = null;
+  (results || []).forEach(function (r) {
+    if (r.type === 'page' && r.bodyText !== undefined && !r.skipped) pageText = r.bodyText;
+    if (r.type === 'http' && r.body !== undefined && !r.skipped) httpBody = r.body;
+    if (r.skipped || r.passed) return;
+    var label = r.type === 'command' ? '執行「' + (r.name || r.command) + '」' : r.type === 'http' ? '連到 ' + (r.name || r.finalUrl || '網址') : '用瀏覽器開啟 ' + (r.name || '頁面');
+    lines.push(label + ' 沒有通過：' + (r.message || ''));
+    if (r.type === 'command' && r.output) lines.push('```\n' + tail(r.output, 3500) + '\n```');
+    if (r.type === 'http' && r.body) lines.push('回應內容開頭：\n```\n' + String(r.body).slice(0, 800) + '\n```');
+    (r.exceptions || []).slice(0, 10).forEach(function (e) {
+      lines.push('- 執行錯誤：' + e.message + (e.url ? '（' + String(e.url).split('/').pop() + (e.line ? ' 第 ' + e.line + ' 行' : '') + '）' : ''));
+    });
+    (r.consoleErrors || []).slice(0, 10).forEach(function (e) { lines.push('- console.error：' + (e.text || e.message || e)); });
+    (r.failedRequests || []).slice(0, 10).forEach(function (e) { lines.push('- 載入失敗：' + e.url + '（' + (e.status || e.error || '') + '）'); });
+  });
+  var target = pageText !== null ? pageText : httpBody;
+  if (expect && target !== null) {
+    unmetExpectations(target, expect).forEach(function (u) {
+      lines.push('不符合指定的條件：' + u + (pageText !== null ? '（目前頁面顯示的文字：「' + String(pageText).replace(/\s+/g, ' ').slice(0, 200) + '」）' : ''));
+    });
+  }
+  return lines.join('\n');
+}
+
+/** 檢查結果的一行摘要（給使用者看）。 */
+export function syncCheckSummary(results) {
+  return (results || []).map(function (r) {
+    var name = r.name || r.type;
+    return (r.skipped ? '－ ' : r.passed ? '✔ ' : '✖ ') + name + (r.durationMs ? '（' + (r.durationMs / 1000).toFixed(1) + ' 秒）' : '');
+  }).join('、');
 }
