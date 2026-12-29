@@ -22,7 +22,7 @@ public static partial class StatsEndpoints
 
     public static void MapStatsEndpoints(this WebApplication app)
     {
-        app.MapPost("/gateway/stats/analyze", async (HttpContext ctx, OllamaApi ollama, PowerControl power, CancellationToken ct) =>
+        app.MapPost("/gateway/stats/analyze", async (HttpContext ctx, OllamaApi ollama, PowerControl power, WebTools web, CancellationToken ct) =>
         {
             JsonObject req;
             try { req = await ReadRequestAsync(ctx, ct); }
@@ -55,11 +55,33 @@ public static partial class StatsEndpoints
                     if (power.IsPaused) throw new InvalidOperationException("AiLocal 已暫停（遊戲模式），沒有產生報告");
                     var model = await PickModelAsync(Text(req, "model"), ollama, ct);
                     result["model"] = model;
-                    var messages = new object[]
+                    var user = prompt["user"]!.GetValue<string>();
+                    if (Flag(req, "web", false))
+                    {
+                        // 聯網查名詞與背景：查不到或失敗都不影響報告，只在 webError 說明
+                        try
+                        {
+                            var found = await LookupAsync(computed["lookup"]!, model, ollama, web, ct);
+                            result["webQueries"] = found.Queries;
+                            result["sources"] = found.Sources;
+                            if (found.Text.Length > 0) user += "\n\n" + found.Text;
+                            else result["webError"] = found.Error ?? "沒有查到可用的網路資料";
+                        }
+                        catch (Exception ex) when (!ct.IsCancellationRequested && ex is not JavaScriptException)
+                        {
+                            result["webError"] = "聯網查詢失敗：" + WebTools.Describe(ex);
+                        }
+                    }
+                    var messages = new List<object>
                     {
                         new { role = "system", content = prompt["system"]!.GetValue<string>() },
-                        new { role = "user", content = prompt["user"]!.GetValue<string>() }
+                        new { role = "user", content = user }
                     };
+                    // 追問：之前的問答接在資料後面，新的問題放最後
+                    foreach (var m in prompt["history"]?.AsArray() ?? [])
+                        messages.Add(new { role = m!["role"]!.GetValue<string>(), content = m["content"]!.GetValue<string>() });
+                    var followup = prompt["followup"]?.GetValue<string>() ?? "";
+                    if (followup.Length > 0) messages.Add(new { role = "user", content = followup });
                     var text = await ollama.ChatAsync(model, messages, null, 0.3, 16384, TimeSpan.FromMinutes(10), ct);
                     result["report"] = ThinkBlock().Replace(text, "").Trim();
                     result["reportSeconds"] = Math.Round(chat.Elapsed.TotalSeconds, 1);
@@ -83,7 +105,7 @@ public static partial class StatsEndpoints
     }
 
     /// <summary>
-    /// 兩種送法：application/json（{ csv | rows, transpose, unit, question, report, model }），
+    /// 兩種送法：application/json（{ csv | rows | tables, transpose, unit, question, history, web, report, model }），
     /// 或直接把 CSV 當成內容（text/csv、text/plain），其他選項放在網址參數。
     /// </summary>
     private static async Task<JsonObject> ReadRequestAsync(HttpContext ctx, CancellationToken ct)
@@ -114,7 +136,7 @@ public static partial class StatsEndpoints
         // 網址參數可以補上或覆寫選項（直接送 CSV 時只能用這個方式）
         foreach (var name in new[] { "question", "model", "unit", "delimiter" })
             if (ctx.Request.Query.TryGetValue(name, out var v) && !string.IsNullOrWhiteSpace(v)) req[name] = v.ToString();
-        foreach (var name in new[] { "report", "transpose" })
+        foreach (var name in new[] { "report", "transpose", "web" })
             if (ctx.Request.Query.TryGetValue(name, out var v) && bool.TryParse(v, out var b)) req[name] = b;
         return req;
     }
@@ -139,7 +161,55 @@ public static partial class StatsEndpoints
         req[name] is JsonValue v && v.TryGetValue<string>(out var s) ? s.Trim() : "";
 
     /// <summary>每個請求用新的 JS 引擎（互不影響）；限制時間、記憶體與遞迴深度。</summary>
-    private static JsonObject Compute(string requestJson)
+    private static JsonObject Compute(string requestJson) => (JsonObject)JsonNode.Parse(RunJs("analyzeJson", requestJson))!;
+
+    private sealed record Lookup(JsonArray Queries, JsonNode Sources, string Text, string? Error);
+
+    /// <summary>
+    /// 聯網查詢：請模型挑最多 3 個搜尋關鍵字 → 各搜尋一次並讀第一個網頁 → 整理成附在提示後面的參考資料。
+    /// 關鍵字的解析與文字的整理都在 stats-core.js（網頁版用同一份）。
+    /// </summary>
+    private static async Task<Lookup> LookupAsync(JsonNode lookup, string model, OllamaApi ollama, WebTools web, CancellationToken ct)
+    {
+        string picked;
+        try
+        {
+            picked = await ollama.ChatAsync(model, new object[]
+            {
+                new { role = "system", content = lookup["system"]!.GetValue<string>() },
+                new { role = "user", content = lookup["user"]!.GetValue<string>() }
+            }, null, 0, 8192, TimeSpan.FromMinutes(3), ct);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or TimeoutException) { picked = ""; } // 用備用的關鍵字
+
+        var queries = JsonNode.Parse(RunJs("queriesJson", new JsonObject { ["text"] = picked, ["fallback"] = lookup["fallback"]!.DeepClone() }.ToJsonString()))!.AsArray();
+        var items = new JsonArray();
+        string? error = null;
+        foreach (var q in queries)
+        {
+            var query = q!.GetValue<string>();
+            JsonArray results;
+            if (items.Count > 0 || error is not null) await Task.Delay(800, ct); // 連續查太快會被搜尋引擎限制
+            try { results = JsonSerializer.SerializeToNode(await web.SearchAsync(query, 5, ct))!.AsArray(); }
+            catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException or InvalidOperationException)
+            {
+                error = "搜尋失敗：" + WebTools.Describe(ex);
+                continue;
+            }
+            JsonNode? page = null;
+            var first = results.FirstOrDefault()?["url"]?.GetValue<string>();
+            if (first is not null && Uri.TryCreate(first, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
+            {
+                try { page = JsonSerializer.SerializeToNode(await web.FetchAsync(uri!, 3000, ct)); }
+                catch (Exception) when (!ct.IsCancellationRequested) { /* 讀不到網頁就只用搜尋摘要 */ }
+            }
+            items.Add(new JsonObject { ["query"] = query, ["results"] = results, ["page"] = page });
+        }
+        var context = JsonNode.Parse(RunJs("webContextJson", new JsonObject { ["items"] = items }.ToJsonString()))!;
+        return new Lookup(queries, context["sources"]!.DeepClone(), context["text"]!.GetValue<string>(), error);
+    }
+
+    private static string RunJs(string function, string inputJson)
     {
         var engine = new Engine(o =>
         {
@@ -150,8 +220,7 @@ public static partial class StatsEndpoints
             o.LimitRecursion(256);
         });
         var module = engine.Modules.Import("./stats-api.js");
-        var json = engine.Invoke(module.Get("analyzeJson"), requestJson).AsString();
-        return (JsonObject)JsonNode.Parse(json)!;
+        return engine.Invoke(module.Get(function), inputJson).AsString();
     }
 
     /// <summary>指定的模型優先；沒指定就依模型目錄的角色，從已安裝的對話模型裡挑（和統計分析頁面的預設相同）。</summary>

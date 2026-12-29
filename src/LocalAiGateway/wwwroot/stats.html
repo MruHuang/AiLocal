@@ -28,15 +28,17 @@
       <div class="dropzone" id="dropzone">
         <p>把檔案拖曳到這裡，或 <label class="btn" for="fileData">選擇檔案</label>
           <button type="button" class="btn" id="btnSample">載入範例資料</button></p>
-        <input type="file" id="fileData" accept=".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.ods" hidden>
+        <input type="file" id="fileData" accept=".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.ods" multiple hidden>
         <p class="muted">支援 CSV（UTF-8、Big5）、TSV、Excel；可處理民國年、標題列、單位與附註列、兩層表頭、期間在表頭的表格。</p>
       </div>
+      <p><label class="check wrap"><input type="checkbox" id="chkMulti"> 多表模式：新加入的資料和現有的表一起做綜合分析（最多 8 張；一次選多個檔案也可以）</label></p>
       <details id="pasteBox">
         <summary>貼上表格</summary>
         <label for="txtPaste" class="sr-only">貼上表格內容</label>
         <textarea id="txtPaste" rows="6" placeholder="從 Excel 或網頁複製表格後貼在這裡"></textarea>
         <button type="button" class="btn" id="btnParsePaste">分析貼上的資料</button>
       </details>
+      <div class="table-tabs" id="tableTabs" hidden></div>
       <div class="actions" id="dataInfoBar" hidden>
         <span id="dataInfo" role="status" aria-live="polite"></span>
         <label for="selSheet" id="lblSheet" hidden>工作表</label>
@@ -104,6 +106,12 @@
           <p class="muted">r 越接近 ±1 表示兩者同步變動越明顯；「變動 r」用每期變動計算，較不受共同趨勢影響。相關不等於因果。</p>
           <div class="table-wrap" id="corrTable"></div>
         </div>
+        <div id="crossBlock" hidden>
+          <h3>跨表相關係數</h3>
+          <p class="muted">不同表的指標，用共同的期間對齊後計算（至少 6 期、頻率要相同）。相關不等於因果。</p>
+          <div class="table-wrap" id="crossTable"></div>
+          <ul class="warnings" id="crossNotes"></ul>
+        </div>
       </section>
 
       <section class="card" aria-labelledby="hAi">
@@ -111,7 +119,9 @@
         <div class="actions">
           <label for="selModel">模型</label>
           <select id="selModel"></select>
+          <select id="selScope" aria-label="報告範圍" hidden></select>
           <label class="check"><input type="checkbox" id="chkThink"> 深入思考（較慢）</label>
+          <label class="check" title="先上網查資料裡的專有名詞、指標定義與背景，再寫報告。數字仍然只用程式算的。"><input type="checkbox" id="chkWeb"> 🌐 聯網查名詞與背景</label>
           <button type="button" class="btn primary" id="btnReport">產生分析報告</button>
           <button type="button" class="btn danger" id="btnStop" hidden>■ 停止</button>
         </div>
@@ -122,7 +132,8 @@
           <button type="button" class="btn" id="btnDownloadReport">下載 Markdown</button>
         </div>
         <form class="followup" id="followForm" hidden>
-          <label for="txtFollow">追問（AI 會根據同一份統計結果回答）</label>
+          <label for="txtFollow">追問（AI 會根據同一份統計結果與前面的報告回答；勾了聯網會再查一次）</label>
+          <div class="suggest" id="suggest"></div>
           <div class="actions">
             <input type="text" id="txtFollow" placeholder="例如：哪個指標最值得注意？去年同期為什麼比較高？">
             <button type="submit" class="btn primary" id="btnFollow">送出</button>

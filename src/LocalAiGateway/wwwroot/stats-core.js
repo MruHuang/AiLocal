@@ -930,7 +930,11 @@ export var REPORT_SYSTEM_PROMPT = [
 
 function mdCell(s) { return String(s).replace(/\|/g, '／').replace(/\n/g, ' '); }
 
-export function buildPrompt(ds, statsList, corr, catStats, question) {
+export function buildPrompt(ds, statsList, corr, catStats, question, opts) {
+  // opts（多表模式用）：recent 附幾期原始資料（預設 24，0 = 不附）、noTask 不加最後的指示、maxChars 長度上限
+  opts = opts || {};
+  var recentCount = opts.recent === undefined ? 24 : opts.recent;
+  var maxChars = opts.maxChars || 16000;
   var out = [];
   out.push('# 資料概況');
   if (ds.title) out.push('- 標題：' + ds.title);
@@ -980,13 +984,15 @@ export function buildPrompt(ds, statsList, corr, catStats, question) {
     }
     // 最近的原始資料
     var cols = ds.series.slice(0, 8);
-    var recent = ds.periods.length > 24 ? ds.periods.length - 24 : 0;
-    out.push('');
-    out.push('# 最近 ' + (ds.periods.length - recent) + ' 期原始資料');
-    out.push('| 期間 | ' + cols.map(function (s) { return mdCell(s.name); }).join(' | ') + ' |');
-    out.push('|' + ' --- |'.repeat(cols.length + 1));
-    for (var i = recent; i < ds.periods.length; i++) {
-      out.push('| ' + mdCell(ds.periods[i].label) + ' | ' + cols.map(function (s) { return fmt(s.values[i]); }).join(' | ') + ' |');
+    var recent = ds.periods.length > recentCount ? ds.periods.length - recentCount : 0;
+    if (recentCount > 0) {
+      out.push('');
+      out.push('# 最近 ' + (ds.periods.length - recent) + ' 期原始資料');
+      out.push('| 期間 | ' + cols.map(function (s) { return mdCell(s.name); }).join(' | ') + ' |');
+      out.push('|' + ' --- |'.repeat(cols.length + 1));
+      for (var i = recent; i < ds.periods.length; i++) {
+        out.push('| ' + mdCell(ds.periods[i].label) + ' | ' + cols.map(function (s) { return fmt(s.values[i]); }).join(' | ') + ' |');
+      }
     }
   } else if (ds.kind === 'categorical') {
     out.push('- 類別資料：' + ds.categories.length + ' 個「' + ds.labelHeader + '」；' + ds.measures.length + ' 個數值欄位');
@@ -1007,8 +1013,278 @@ export function buildPrompt(ds, statsList, corr, catStats, question) {
       if (st.items.length > 15) out.push('（其餘 ' + (st.items.length - 15) + ' 項省略；最後一名：' + st.items[st.items.length - 1].label + ' ' + fmt(st.items[st.items.length - 1].value) + '）');
     });
   }
-  out.push('');
-  out.push(question ? '# 使用者的問題\n' + question : '請依系統指示撰寫完整的分析報告。');
+  if (!opts.noTask) {
+    out.push('');
+    out.push(question ? '# 使用者的問題\n' + question : '請依系統指示撰寫完整的分析報告。');
+  }
   var text = out.join('\n');
-  return text.length > 16000 ? text.slice(0, 16000) + '\n（資料過長，以下省略）' : text;
+  return text.length > maxChars ? text.slice(0, maxChars) + '\n（資料過長，以下省略）' : text;
+}
+
+// ---------- 多表模式 ----------
+// 每張表各自算統計；這裡另外算「表與表之間」的相關，並把全部整理成一份給 AI 的提示。
+// tables: [{ name, ds, stats, corr, catStats }]
+
+/** 表的顯示名稱：使用者取的名字，沒有就用表格標題。 */
+export function tableName(t, i) {
+  return String((t && (t.name || (t.ds && t.ds.title))) || '表 ' + (i + 1)).slice(0, 60);
+}
+
+/**
+ * 跨表相關係數：頻率相同的兩張時間序列表，用共同的期間對齊後算皮爾森相關（水準值與期變動）。
+ * 回傳 { pairs: [{ tableA, a, tableB, b, n, r, rChange }], notes: [無法比較的原因] }。
+ */
+export function crossCorrelations(tables) {
+  var pairs = [];
+  var notes = [];
+  var ts = [];
+  (tables || []).forEach(function (t, i) {
+    if (t && t.ds && t.ds.kind === 'timeseries') ts.push({ name: tableName(t, i), ds: t.ds });
+  });
+  function changes(values, idx, isRate) {
+    return values.map(function (v, i) {
+      if (i === 0) return null;
+      var prev = values[i - 1];
+      if (v === null || prev === null || idx[i] - idx[i - 1] !== 1) return null;
+      return isRate || prev === 0 ? v - prev : (v / prev - 1) * 100;
+    });
+  }
+  for (var i = 0; i < ts.length; i++) {
+    for (var j = i + 1; j < ts.length; j++) {
+      var A = ts[i];
+      var B = ts[j];
+      if (A.ds.freq !== B.ds.freq) {
+        notes.push('「' + A.name + '」是' + FREQ_NAMES[A.ds.freq] + '資料、「' + B.name + '」是' + FREQ_NAMES[B.ds.freq] + '資料，頻率不同，沒有計算跨表相關');
+        continue;
+      }
+      var posB = {};
+      B.ds.periods.forEach(function (p, k) { posB[p.idx] = k; });
+      var ia = [];
+      var ib = [];
+      var idx = [];
+      A.ds.periods.forEach(function (p, k) {
+        if (posB[p.idx] !== undefined) { ia.push(k); ib.push(posB[p.idx]); idx.push(p.idx); }
+      });
+      if (idx.length < 6) {
+        notes.push('「' + A.name + '」與「' + B.name + '」重疊的期間只有 ' + idx.length + ' 期（至少要 6 期），沒有計算跨表相關');
+        continue;
+      }
+      A.ds.series.slice(0, 8).forEach(function (sa) {
+        var va = ia.map(function (k) { return sa.values[k]; });
+        B.ds.series.slice(0, 8).forEach(function (sb) {
+          var vb = ib.map(function (k) { return sb.values[k]; });
+          var lv = pearson(va, vb);
+          if (lv.r === null || lv.n < 6) return;
+          var ch = pearson(changes(va, idx, sa.isRate), changes(vb, idx, sb.isRate));
+          pairs.push({ tableA: A.name, a: sa.name, tableB: B.name, b: sb.name, n: lv.n, r: lv.r, rChange: ch.n >= 6 ? ch.r : null });
+        });
+      });
+    }
+  }
+  pairs.sort(function (x, y) { return Math.abs(y.r) - Math.abs(x.r); });
+  return { pairs: pairs.slice(0, 20), notes: notes };
+}
+
+export var MULTI_REPORT_SYSTEM_PROMPT = [
+  '你是資深統計分析師，擅長解讀官方統計與企業營運數據。這次有多張表格，請做綜合分析。',
+  '使用者提供的統計量都已由程式精確計算：請直接引用，不要自行重算、四捨五入成不同數字或編造任何數字；資料沒有提供的數字就說明無法判斷。引用數字時說明出自哪一張表。',
+  '請用繁體中文、Markdown 撰寫分析報告，結構如下：',
+  '## 重點摘要（跨表的整體結論 3～5 點，每點一句話並附關鍵數字）',
+  '## 各表重點（每張表 2～3 句：趨勢、最新變化、值得注意的地方）',
+  '## 跨表綜合分析（表與表之間的關係、互相印證或互相矛盾的地方；有「跨表相關係數」就引用，並強調相關不等於因果）',
+  '## 異常值與轉折（哪一張表、哪一期、變動多大；不同表在同一時期是否一起變動）',
+  '## 可能原因（明確標示為推測，並說明需要哪些資料才能驗證）',
+  '## 建議後續追蹤',
+  '注意：各表的期間、頻率或單位不同時不能直接比較，要先說明；比率類指標的變化要用「百分點」；年增率要留意基期效應；資料點少時不要過度解讀。',
+  '解讀相關係數：兩個都長期上升（或下降）的指標，水準值的 r 自然會很高，不代表真的互相影響；要看「變動 r」。變動 r 的絕對值低於 0.3 時，只能說「長期趨勢方向相同」，不要寫成高度相關、同步變動或因果。'
+].join('\n');
+
+/** 多張表合成一份提示。放不下時先減少每張表附的原始資料期數，再不行才截斷。 */
+export function buildMultiPrompt(tables, cross, question, opts) {
+  opts = opts || {};
+  var budget = opts.maxChars || 18000;
+  var tail = [];
+  if (cross && cross.pairs && cross.pairs.length) {
+    tail.push('# 跨表相關係數（皮爾森；共同期間對齊；水準值／期變動）');
+    tail.push('（r 是水準值的相關，兩個指標都有長期趨勢時會偏高；「變動 r」用每期變動計算，才看得出是否真的一起變動）');
+    cross.pairs.slice(0, 12).forEach(function (c) {
+      tail.push('- 「' + c.tableA + '」的 ' + c.a + ' 與「' + c.tableB + '」的 ' + c.b + '：r = ' + c.r.toFixed(2) +
+        (c.rChange !== null ? '；變動 r = ' + c.rChange.toFixed(2) : '') + '（n = ' + c.n + '）');
+    });
+    tail.push('');
+  }
+  if (cross && cross.notes && cross.notes.length) {
+    tail.push('# 跨表比較的限制');
+    cross.notes.forEach(function (n) { tail.push('- ' + n); });
+    tail.push('');
+  }
+  tail.push(question ? '# 使用者的問題\n' + question : '請依系統指示，綜合以上 ' + tables.length + ' 張表撰寫分析報告。');
+  var tailText = tail.join('\n');
+
+  function build(recent) {
+    return tables.map(function (t, i) {
+      var body = buildPrompt(t.ds, t.stats, t.corr, t.catStats, '', { recent: recent, noTask: true, maxChars: 1e9 });
+      return '# 表 ' + (i + 1) + '：' + tableName(t, i) + '\n' + body.replace(/^(#+) /gm, '#$1 ').replace(/^## 資料概況\n/, '');
+    });
+  }
+  var steps = [24, 12, 6, 0];
+  var parts = null;
+  for (var k = 0; k < steps.length; k++) {
+    parts = build(steps[k]);
+    var size = parts.reduce(function (n, p) { return n + p.length + 2; }, 0) + tailText.length;
+    if (size <= budget) break;
+  }
+  var each = Math.max(1500, Math.floor((budget - tailText.length) / tables.length));
+  parts = parts.map(function (p) { return p.length > each ? p.slice(0, each) + '\n（這張表的資料過長，以下省略）' : p; });
+  return '以下共有 ' + tables.length + ' 張表，統計量都已由程式計算。\n\n' + parts.join('\n\n') + '\n\n' + tailText;
+}
+
+// ---------- 聯網查名詞與背景 ----------
+// 流程：請模型挑搜尋關鍵字（LOOKUP_SYSTEM_PROMPT）→ 閘道搜尋、讀網頁 → webContext 整理成附在提示後面的參考資料。
+// 數字仍然只用程式算的；網路資料只拿來解釋名詞、補充背景。
+
+export var LOOKUP_SYSTEM_PROMPT = [
+  '你要替一份統計分析挑出值得上網查的東西。',
+  '只輸出 JSON，格式是 {"queries":["關鍵字1","關鍵字2"]}，最多 3 個搜尋關鍵字，每個不超過 30 個字，不要輸出其他文字。',
+  '挑選原則：專有名詞或指標的定義與算法、資料所屬產業或領域的背景、異常期間可能發生的事件（關鍵字要帶年份）。',
+  '使用者有提問時，關鍵字要針對那個問題。很普通的詞（營收、平均、成長率）不用查。'
+].join('\n');
+
+/** 給模型看的資料概要：表名、單位、指標名稱、期間、異常的期別。 */
+export function buildLookupPrompt(tables, question) {
+  var out = ['# 要分析的資料'];
+  tables.forEach(function (t, i) {
+    var ds = t.ds;
+    out.push('## 表 ' + (i + 1) + '：' + tableName(t, i));
+    if (ds.title) out.push('- 標題：' + ds.title);
+    if (ds.unit) out.push('- 單位：' + ds.unit);
+    (ds.notes || []).slice(0, 3).forEach(function (n) { out.push('- 附註：' + String(n).slice(0, 120)); });
+    if (ds.kind === 'timeseries') {
+      out.push('- 期間：' + ds.periods[0].label + ' ～ ' + ds.periods[ds.periods.length - 1].label + '（' + FREQ_NAMES[ds.freq] + '資料）');
+      out.push('- 指標：' + ds.series.slice(0, 12).map(function (s) { return s.name; }).join('、'));
+      var odd = [];
+      (t.stats || []).forEach(function (st, k) {
+        if (st && st.outliers && st.outliers.length && odd.length < 4) odd.push(ds.series[k].name + '（' + st.outliers[0].label + '）');
+      });
+      if (odd.length) out.push('- 異常變動：' + odd.join('、'));
+    } else if (ds.kind === 'categorical') {
+      out.push('- 類別（' + ds.labelHeader + '）：' + ds.categories.slice(0, 10).join('、'));
+      out.push('- 數值欄位：' + ds.measures.slice(0, 8).map(function (m) { return m.name; }).join('、'));
+    }
+  });
+  if (question) out.push('', '# 使用者的問題', question);
+  out.push('', '請輸出 JSON。');
+  return out.join('\n').slice(0, 6000);
+}
+
+/** 模型沒有照格式回答時用的關鍵字：使用者的問題，或表名加指標名稱。 */
+export function fallbackQueries(tables, question) {
+  var out = [];
+  if (question) out.push(String(question).replace(/\s+/g, ' ').slice(0, 40));
+  tables.slice(0, 2).forEach(function (t, i) {
+    var ds = t.ds;
+    var first = ds.kind === 'timeseries' ? ds.series[0] : ds.measures && ds.measures[0];
+    var q = (ds.title || tableName(t, i)) + (first ? ' ' + first.name : '');
+    out.push(q.replace(/[（(].*?[)）]/g, '').replace(/\s+/g, ' ').trim().slice(0, 40) + ' 意思');
+  });
+  return cleanQueries(out);
+}
+
+function cleanQueries(list) {
+  var seen = {};
+  var out = [];
+  list.forEach(function (q) {
+    if (typeof q !== 'string') return;
+    q = q.replace(/[\r\n\t"“”「」]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (q.length < 2 || seen[q]) return;
+    seen[q] = true;
+    out.push(q);
+  });
+  return out.slice(0, 3);
+}
+
+/** 從模型的回答取出搜尋關鍵字：JSON 物件、JSON 陣列，或一行一個。取不到就用 fallback。 */
+export function parseQueries(text, fallback) {
+  var s = String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '');
+  var found = [];
+  var m = /\{[\s\S]*\}/.exec(s) || /\[[\s\S]*\]/.exec(s);
+  if (m) {
+    try {
+      var v = JSON.parse(m[0]);
+      found = Array.isArray(v) ? v : Array.isArray(v.queries) ? v.queries : [];
+    } catch (e) { found = []; }
+  }
+  if (!found.length && !m) {
+    found = s.split('\n').map(function (l) { return l.replace(/^\s*(?:[-*•]|\d+[.、)])\s*/, ''); }).filter(function (l) { return l && l.length <= 60 && !/[{}\[\]]/.test(l); });
+  }
+  var out = cleanQueries(found);
+  return out.length ? out : cleanQueries(fallback || []);
+}
+
+/**
+ * 把查到的資料整理成附在提示後面的文字。
+ * items: [{ query, results: [{ title, url, snippet }], page: { title, url, text } | null }]
+ * 回傳 { text, sources: [{ n, title, url }] }；沒有任何結果時 text 是空字串。
+ */
+export function webContext(items, opts) {
+  opts = opts || {};
+  var pageChars = opts.pageChars || 1200;
+  var sources = [];
+  var byUrl = {};
+  function cite(title, url) {
+    if (!/^https?:\/\//i.test(url || '')) return 0;
+    if (!byUrl[url]) {
+      sources.push({ n: sources.length + 1, title: String(title || url).replace(/\s+/g, ' ').slice(0, 120), url: url });
+      byUrl[url] = sources.length;
+    }
+    return byUrl[url];
+  }
+  var out = [];
+  (items || []).forEach(function (it) {
+    var lines = [];
+    if (it.page && it.page.text) {
+      var n = cite(it.page.title, it.page.url);
+      if (n) lines.push('[' + n + '] ' + sources[n - 1].title + '\n網頁內容摘錄：' + String(it.page.text).replace(/\s+/g, ' ').slice(0, pageChars));
+    }
+    (it.results || []).slice(0, 3).forEach(function (r) {
+      if (byUrl[r.url] || !r.snippet) return;
+      var k = cite(r.title, r.url);
+      if (k) lines.push('[' + k + '] ' + sources[k - 1].title + '\n摘要：' + String(r.snippet).replace(/\s+/g, ' ').slice(0, 300));
+    });
+    if (lines.length) out.push('## 搜尋「' + it.query + '」', lines.join('\n'));
+  });
+  if (!sources.length) return { text: '', sources: [] };
+  var text = ['# 網路參考資料（搜尋結果，可能不完整、過時或與這份資料無關）'].concat(out, [
+    '',
+    '使用方式：只用來解釋名詞、補充背景與推測可能原因；統計數字一律以上面程式計算的為準，不要改用網路上的數字。',
+    '引用網路資料時在句尾標示來源編號（例如 [1]），並在最後加一節「## 參考來源」列出用到的編號與標題。和這份資料無關的內容不要硬套；沒有查到相關資訊就直接說明。'
+  ]).join('\n');
+  return { text: text, sources: sources };
+}
+
+/** 報告之後可以追問的問題（依統計結果產生，不經過 AI）。 */
+export function suggestQuestions(tables, cross) {
+  var out = [];
+  function add(q) { if (out.indexOf(q) < 0 && out.length < 5) out.push(q); }
+  if (cross && cross.pairs && cross.pairs.length) {
+    // 挑「每期變動」也一起動的那一對；水準值的 r 只要兩邊都有趨勢就會很高
+    var c = cross.pairs.slice().sort(function (x, y) { return Math.abs(y.rChange === null ? 0 : y.rChange) - Math.abs(x.rChange === null ? 0 : x.rChange); })[0];
+    add('「' + c.tableA + '」的' + c.a + '和「' + c.tableB + '」的' + c.b + '為什麼會一起變動？');
+  }
+  tables.forEach(function (t) {
+    var ds = t.ds;
+    if (ds.kind === 'timeseries') {
+      (t.stats || []).some(function (st, k) {
+        if (st && st.outliers && st.outliers.length) { add(ds.series[k].name + '在' + st.outliers[0].label + '為什麼變動這麼大？'); return true; }
+        return false;
+      });
+      if (t.corr && t.corr.length && tables.length === 1) add(t.corr[0].a + '和' + t.corr[0].b + '的關係代表什麼？');
+    } else if (ds.kind === 'categorical' && t.catStats && t.catStats[0] && t.catStats[0].items && t.catStats[0].items.length) {
+      add('為什麼' + t.catStats[0].items[0].label + '的' + ds.measures[0].name + '最高？');
+    }
+  });
+  if (tables.length > 1) add('這幾張表放在一起看，最需要注意的風險是什麼？');
+  add('哪個指標最值得注意？為什麼？');
+  add('接下來應該追蹤哪些數字？');
+  return out;
 }

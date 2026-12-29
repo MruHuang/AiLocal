@@ -392,5 +392,113 @@ check('prompt explains the outlier basis', () => {
   assert.match(prompt, /季節指數（移動平均比率法/);
 });
 
+console.log('== 多表模式');
+{
+  const mk = (name, header, n, start, f) => {
+    const rows = [['年月', header]];
+    for (let i = 0; i < n; i++) { const k = start + i; rows.push([`${110 + Math.floor(k / 12)}年${k % 12 + 1}月`, String(f(k))]); }
+    const ds = analyzeTable(rows);
+    return { name, ds, stats: ds.series.map(s => seriesStats(s, ds.periods, ds.freq)), corr: correlations(ds), catStats: [] };
+  };
+  const wave = k => [3, -2, 5, 1, -4, 2, 6, -1, 0, 4, -3, 2][k % 12];
+  const A = mk('營收表', '營收', 24, 0, k => 100 + k * 5 + wave(k) * 4);
+  const B = mk('廣告表', '廣告費', 18, 6, k => 20 + k * 1 + wave(k));          // 從第 7 個月開始，重疊 18 期
+  const C = mk('反向表', '庫存', 24, 0, k => 500 - k * 5 - wave(k) * 4);
+  const cross = core.crossCorrelations([A, B, C]);
+  check('pairs across tables, aligned on common periods', () => {
+    const ab = cross.pairs.find(p => p.tableA === '營收表' && p.tableB === '廣告表');
+    assert.equal(ab.n, 18);
+    assert.ok(ab.r > 0.95, 'r=' + ab.r);
+    assert.ok(ab.rChange > 0.9, 'rChange=' + ab.rChange);
+    const ac = cross.pairs.find(p => p.tableA === '營收表' && p.tableB === '反向表');
+    near(ac.r, -1, 1e-9);
+    assert.equal(cross.pairs.length, 3);
+  });
+  check('aligned r equals pearson on the overlapping slice', () => {
+    const ab = cross.pairs.find(p => p.tableA === '營收表' && p.tableB === '廣告表');
+    near(ab.r, core.pearson(A.ds.series[0].values.slice(6), B.ds.series[0].values).r, 1e-12);
+  });
+  const yearly = (() => { const ds = analyzeTable([['年度', '人口'], ['110年', '1'], ['111年', '2'], ['112年', '3'], ['113年', '4']]);
+    return { name: '年表', ds, stats: ds.series.map(s => seriesStats(s, ds.periods, ds.freq)), corr: [], catStats: [] }; })();
+  const short = mk('短表', '試辦', 4, 0, k => k);
+  check('notes: different frequency and too little overlap', () => {
+    const c2 = core.crossCorrelations([A, yearly, short]);
+    assert.equal(c2.pairs.length, 0);
+    assert.ok(c2.notes.some(n => /頻率不同/.test(n)));
+    assert.ok(c2.notes.some(n => /重疊的期間只有 4 期/.test(n)));
+  });
+  const cat = (() => { const ds = analyzeTable([['縣市', '人口'], ['甲', '10'], ['乙', '30'], ['丙', '20']]);
+    return { name: '', ds, stats: [], corr: [], catStats: ds.measures.map(m => core.categoricalStats(ds, m)) }; })();
+  check('multi prompt: every table, cross section, task line', () => {
+    const p = core.buildMultiPrompt([A, B, cat], cross, '');
+    assert.match(p, /^以下共有 3 張表/);
+    assert.match(p, /# 表 1：營收表/); assert.match(p, /# 表 2：廣告表/); assert.match(p, /# 表 3：表 3/);
+    assert.match(p, /## 各指標統計（程式計算）/);
+    assert.match(p, /# 跨表相關係數/);
+    assert.match(p, /「營收表」的 營收 與「廣告表」的 廣告費：r = [01]\.\d\d/);
+    assert.match(p, /綜合以上 3 張表撰寫分析報告。$/);
+    assert.equal((p.match(/請依系統指示撰寫完整的分析報告/g) || []).length, 0);
+  });
+  check('multi prompt: question replaces the task', () => {
+    assert.match(core.buildMultiPrompt([A, B], cross, '廣告有效嗎？'), /# 使用者的問題\n廣告有效嗎？$/);
+  });
+  check('multi prompt: shrinks raw data to fit the budget', () => {
+    const full = core.buildMultiPrompt([A, C], null, '');
+    assert.match(full, /最近 24 期原始資料/);
+    const tight = core.buildMultiPrompt([A, C], null, '', { maxChars: full.length - 400 });
+    assert.match(tight, /最近 12 期原始資料/);
+    const none = core.buildMultiPrompt([A, C], null, '', { maxChars: 1000 });
+    assert.ok(!/期原始資料/.test(none));
+    assert.match(none, /# 表 2：反向表/);
+  });
+  check('single-table prompt unchanged by the new options', () => {
+    const p = core.buildPrompt(A.ds, A.stats, A.corr, [], '');
+    assert.match(p, /# 最近 24 期原始資料/);
+    assert.match(p, /請依系統指示撰寫完整的分析報告。$/);
+  });
+
+  console.log('== 聯網查名詞');
+  check('lookup prompt lists tables, indicators and the question', () => {
+    const p = core.buildLookupPrompt([A, cat], 'CPI 是什麼？');
+    assert.match(p, /## 表 1：營收表/); assert.match(p, /- 指標：營收/); assert.match(p, /數值欄位：人口/);
+    assert.match(p, /# 使用者的問題\nCPI 是什麼？/);
+  });
+  check('parseQueries: JSON object, fenced, array, lines, fallback', () => {
+    assert.deepEqual(core.parseQueries('{"queries":["消費者物價指數 定義","2023 通膨 原因"]}'), ['消費者物價指數 定義', '2023 通膨 原因']);
+    assert.deepEqual(core.parseQueries('```json\n{"queries":["a b","a b","c d","e f","g h"]}\n```'), ['a b', 'c d', 'e f']);
+    assert.deepEqual(core.parseQueries('<think>想一下 {"queries":["x"]}</think>["核心通膨 意思"]'), ['核心通膨 意思']);
+    assert.deepEqual(core.parseQueries('1. 失業率 定義\n- 勞動參與率'), ['失業率 定義', '勞動參與率']);
+    assert.deepEqual(core.parseQueries('{"queries": []}', ['備用']), ['備用']);
+    assert.deepEqual(core.parseQueries('{壞掉', ['備用']), ['備用']);
+    assert.deepEqual(core.parseQueries('', []), []);
+  });
+  check('fallbackQueries: question first, then table titles', () => {
+    const f = core.fallbackQueries([A], '為什麼 112 年下降？');
+    assert.equal(f[0], '為什麼 112 年下降？');
+    assert.match(f[1], /營收/);
+  });
+  check('webContext: numbered sources, page excerpt, dedupe, safe urls', () => {
+    const w = core.webContext([
+      { query: 'CPI 定義', page: { title: '主計總處', url: 'https://example.org/cpi', text: '消費者物價指數  是…' + 'x'.repeat(3000) },
+        results: [{ title: '主計總處', url: 'https://example.org/cpi', snippet: '重複' }, { title: '百科', url: 'https://example.com/w', snippet: '衡量物價' },
+          { title: '壞', url: 'javascript:alert(1)', snippet: 's' }] },
+      { query: '沒結果', results: [], page: null }
+    ]);
+    assert.deepEqual(w.sources, [{ n: 1, title: '主計總處', url: 'https://example.org/cpi' }, { n: 2, title: '百科', url: 'https://example.com/w' }]);
+    assert.match(w.text, /^# 網路參考資料/);
+    assert.match(w.text, /## 搜尋「CPI 定義」\n\[1\] 主計總處\n網頁內容摘錄：消費者物價指數 是…x+\n\[2\] 百科\n摘要：衡量物價/);
+    assert.ok(!/沒結果|javascript/.test(w.text));
+    assert.ok(w.text.length < 2200);
+    assert.deepEqual(core.webContext([{ query: 'q', results: [], page: null }]), { text: '', sources: [] });
+  });
+  check('suggestQuestions', () => {
+    const q = core.suggestQuestions([A, B], cross);
+    assert.match(q[0], /為什麼會一起變動/);
+    assert.ok(q.includes('這幾張表放在一起看，最需要注意的風險是什麼？'));
+    assert.ok(q.length <= 5);
+    assert.ok(core.suggestQuestions([cat], null).some(x => /為什麼乙的人口最高/.test(x)));
+  });
+}
+
 console.log(failures ? `\n${failures} FAILED` : '\nALL PASSED');
 process.exit(failures ? 1 : 0);

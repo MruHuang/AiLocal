@@ -130,5 +130,64 @@ check('matches toLocaleString on many values', () => {
   }
 });
 
+console.log('== analyze：多表、追問、聯網');
+{
+  const ads = ['年月,廣告費'];
+  for (let i = 6; i < 30; i++) ads.push(`${110 + Math.floor(i / 12)}年${i % 12 + 1}月,${200 + i * 4 + (i % 5)}`);
+  const multi = api.analyze({ tables: [{ name: '營運', csv }, { csv: ads.join('\n') }, { name: '縣市', rows: [['縣市', '人口'], ['甲', 10], ['乙', 30], ['丙', 20]] }] });
+  check('multi: one result per table, names, cross correlations', () => {
+    assert.equal(multi.ok, true);
+    assert.equal(multi.result.kind, 'multi');
+    assert.deepEqual(multi.result.tables.map(t => t.name), ['營運', '表 2', '縣市']);
+    assert.deepEqual(multi.result.tables.map(t => t.kind), ['timeseries', 'timeseries', 'categorical']);
+    assert.deepEqual(JSON.parse(JSON.stringify(multi.result.tables[0].series)), JSON.parse(JSON.stringify(ts.result.series)));
+    const c = multi.result.crossCorrelations.find(x => x.a === '營收（萬元）' && x.b === '廣告費');
+    assert.equal(c.tableA, '營運'); assert.equal(c.tableB, '表 2'); assert.equal(c.n, 24);
+    assert.ok(c.r > 0.9);
+  });
+  check('multi: summary is prefixed with the table name', () => {
+    assert.equal(multi.result.summary.length, 4);
+    assert.match(multi.result.summary[0], /^【營運】營收（萬元）：/);
+    assert.match(multi.result.summary[3], /^【縣市】/);
+  });
+  check('multi: prompt uses the multi-table system prompt', () => {
+    assert.equal(multi.prompt.system, core.MULTI_REPORT_SYSTEM_PROMPT);
+    assert.match(multi.prompt.user, /# 表 1：營運/); assert.match(multi.prompt.user, /# 跨表相關係數/);
+  });
+  check('multi: errors name the table; limits', () => {
+    const bad = api.analyze({ tables: [{ csv }, { name: '壞的', csv: 'a,b\nx,y' }] });
+    assert.equal(bad.ok, false); assert.match(bad.error, /^第 2 張表（壞的）：/);
+    assert.equal(api.analyze({ tables: [] }).ok, false);
+    assert.match(api.analyze({ tables: new Array(9).fill({ csv }) }).error, /最多 8 張/);
+  });
+  check('a single entry in tables behaves like one table', () => {
+    const one = api.analyze({ tables: [{ name: 'x', csv }] });
+    assert.equal(one.result.kind, 'timeseries'); assert.equal(one.result.name, 'x');
+    assert.equal(one.prompt.system, core.REPORT_SYSTEM_PROMPT);
+  });
+  check('follow-up: history keeps the data prompt, question goes last', () => {
+    const f = api.analyze({ csv, question: '退貨率為什麼上升？', history: [{ role: 'assistant', content: '報告…' }, { role: 'system', content: 'x' }, { role: 'user', content: '' }] });
+    assert.equal(f.ok, true);
+    assert.match(f.prompt.user, /請依系統指示撰寫完整的分析報告。$/);
+    assert.deepEqual(f.prompt.history, [{ role: 'assistant', content: '報告…' }]);
+    assert.equal(f.prompt.followup, '退貨率為什麼上升？');
+    assert.equal(api.analyze({ csv, history: [{ role: 'assistant', content: 'a' }] }).ok, false);
+    assert.equal(ts.prompt.followup, ''); assert.deepEqual(ts.prompt.history, []);
+  });
+  check('lookup prompt and helpers for the gateway', () => {
+    assert.equal(ts.lookup.system, core.LOOKUP_SYSTEM_PROMPT);
+    assert.match(ts.lookup.user, /- 指標：營收（萬元）、退貨率\(%\)/);
+    assert.ok(ts.lookup.fallback.length >= 1);
+    assert.deepEqual(JSON.parse(api.queriesJson(JSON.stringify({ text: '{"queries":["退貨率 定義"]}', fallback: ['x'] }))), ['退貨率 定義']);
+    const w = JSON.parse(api.webContextJson(JSON.stringify({ items: [{ query: 'q', results: [{ title: 't', url: 'https://example.com/', snippet: 's' }], page: null }] })));
+    assert.equal(w.sources.length, 1); assert.match(w.text, /\[1\] t/);
+  });
+  check('multi result survives JSON round trip', () => {
+    const text = JSON.stringify(multi.result);
+    assert.ok(!/NaN|undefined/.test(text));
+    assert.equal(JSON.parse(api.analyzeJson(JSON.stringify({ tables: [{ csv }, { csv: ads.join('\n') }] }))).result.kind, 'multi');
+  });
+}
+
 console.log(failures ? `\n${failures} FAILED` : '\nALL PASSED');
 process.exit(failures ? 1 : 0);

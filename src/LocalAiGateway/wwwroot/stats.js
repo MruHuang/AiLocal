@@ -1,6 +1,6 @@
 import {
   loadSettings, loadJson, saveJson, loadCatalog, loadModelInfo, isChatModel, hasCap, pickModel, modelLabel,
-  streamChat, renderMarkdown, splitThink, copyText, downloadText, tokensPerSecond, markNav
+  streamChat, renderMarkdown, splitThink, copyText, downloadText, tokensPerSecond, markNav, fetchJson
 } from './common.js';
 import * as core from './stats-core.js';
 
@@ -8,12 +8,21 @@ var XLSX_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.j
 var XLSX_SRI = 'sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT';
 var STORE_MODEL = 'ailocal.statsModel';
 var MAX_SERIES = 8;
+var MAX_TABLES = 8;
 var SVGNS = 'http://www.w3.org/2000/svg';
 
 var state = {
   settings: loadSettings(),
   catalog: { models: [] },
   models: [],
+  // 多表模式：每張表 { id, name, source, transpose, ds, stats, corr, catStats }；畫面一次看一張（currentId），
+  // 下面的 source、transpose、ds、stats… 是目前這張表的內容
+  tables: [],
+  currentId: 0,
+  tableSeq: 0,
+  multi: false,
+  cross: null,
+  reportTables: [],
   source: null,
   transpose: false,
   ds: null,
@@ -94,10 +103,23 @@ function sheetRows(XLSX, wb, name) {
   return fixUsDates(rows);
 }
 
+/** 一次選了好幾個檔案：自動進入多表模式，一個一個讀（順序和選的一樣）。 */
+function readFiles(files) {
+  var list = Array.prototype.slice.call(files);
+  if (!list.length) return;
+  if (list.length > 1 && !state.multi) { state.tables = []; setMulti(true); }
+  list.reduce(function (p, f) { return p.then(function () { return readFile(f); }); }, Promise.resolve()).then(function () {
+    // 最後一個檔案無法分析時，畫面回到第一張可以分析的表
+    var cur = currentTable();
+    var ok = usableTables()[0];
+    if (cur && cur.ds.kind === 'empty' && ok) selectTable(ok.id, false);
+  });
+}
+
 function readFile(file) {
-  if (file.size > 50 * 1024 * 1024) { alert('檔案超過 50MB，請先篩選需要分析的部分'); return; }
+  if (file.size > 50 * 1024 * 1024) { alert('檔案超過 50MB，請先篩選需要分析的部分'); return Promise.resolve(); }
   var isExcel = /\.(xlsx|xls|xlsm|ods)$/i.test(file.name);
-  file.arrayBuffer().then(function (buf) {
+  return file.arrayBuffer().then(function (buf) {
     if (!isExcel) {
       var dec = core.decodeText(new Uint8Array(buf));
       var delim = /\.tsv$/i.test(file.name) ? '\t' : core.detectDelimiter(dec.text);
@@ -112,7 +134,13 @@ function readFile(file) {
       var names = wb.SheetNames.filter(function (n) { rowsOf[n] = sheetRows(XLSX, wb, n); return rowsOf[n].length > 1; });
       if (!names.length) throw new Error('活頁簿中沒有資料');
       // 先開第一張分析得出結果的工作表（略過封面、說明頁）
-      var first = names.find(function (n) { return core.analyzeTable(rowsOf[n], {}).kind !== 'empty'; }) || names[0];
+      var usable = names.filter(function (n) { return core.analyzeTable(rowsOf[n], {}).kind !== 'empty'; });
+      if (state.multi && usable.length > 1) {
+        // 多表模式：每張可以分析的工作表各算一張表
+        usable.forEach(function (n) { setSource({ name: file.name, rows: rowsOf[n], info: 'Excel', sheet: n }); });
+        return;
+      }
+      var first = usable[0] || names[0];
       setSource({ name: file.name, rows: rowsOf[first], info: 'Excel', workbook: wb, sheets: names, sheet: first, XLSX: XLSX });
     });
   }).catch(function (err) { alert(err.message); });
@@ -122,17 +150,135 @@ function delimName(d) {
   return d === '\t' ? 'Tab 分隔' : d === ',' ? '逗號分隔' : d === ';' ? '分號分隔' : '直線分隔';
 }
 
+/** 新的資料：多表模式時加成一張新的表，否則取代現有的。 */
 function setSource(src) {
+  if (state.multi && state.tables.length >= MAX_TABLES) { alert('多表模式最多 ' + MAX_TABLES + ' 張表，請先移除不需要的'); return; }
+  var t = { id: ++state.tableSeq, name: '', source: src, transpose: false };
+  if (state.multi) state.tables.push(t);
+  else state.tables = [t];
+  computeTable(t);
+  selectTable(t.id, true);
+}
+
+function currentTable() {
+  return state.tables.find(function (t) { return t.id === state.currentId; }) || null;
+}
+
+function usableTables() {
+  return state.tables.filter(function (t) { return t.ds && t.ds.kind !== 'empty'; });
+}
+
+/** 算一張表的統計，並取一個不重複的名稱（檔名＋工作表；貼上的資料用表格標題）。 */
+function computeTable(t) {
+  var ds = core.analyzeTable(t.source.rows, { transpose: t.transpose });
+  t.ds = ds;
+  t.stats = ds.kind === 'timeseries' ? ds.series.map(function (s) { return core.seriesStats(s, ds.periods, ds.freq); }) : [];
+  t.corr = ds.kind === 'timeseries' ? core.correlations(ds) : [];
+  t.catStats = ds.kind === 'categorical' ? ds.measures.map(function (m) { return core.categoricalStats(ds, m); }) : [];
+  var src = t.source;
+  var base = src.file === false && ds.title ? ds.title : src.name.replace(/\.(csv|tsv|txt|xlsx|xls|xlsm|ods)$/i, '') + (src.sheet ? '／' + src.sheet : '');
+  base = base.slice(0, 40);
+  var name = base;
+  for (var n = 2; state.tables.some(function (o) { return o !== t && o.name === name; }); n++) name = base + ' ' + n;
+  t.name = name;
+}
+
+/** 切換畫面上看的表。reset：資料有變（新增、移除、行列互換），報告要重來。 */
+function selectTable(id, reset) {
+  state.currentId = id;
+  var t = currentTable();
+  var src = t.source;
   state.source = src;
-  state.transpose = false;
-  els.btnTranspose.setAttribute('aria-pressed', 'false');
+  state.transpose = t.transpose;
+  setPressed(els.btnTranspose, t.transpose);
   els.selSheet.hidden = els.lblSheet.hidden = !src.sheets || src.sheets.length < 2;
   if (src.sheets) {
     els.selSheet.innerHTML = '';
     src.sheets.forEach(function (n) { els.selSheet.appendChild(new Option(n, n)); });
     els.selSheet.value = src.sheet;
   }
-  analyze();
+  showTable(reset);
+}
+
+function removeTable(id) {
+  var at = state.tables.findIndex(function (t) { return t.id === id; });
+  if (at < 0) return;
+  state.tables.splice(at, 1);
+  if (!state.tables.length) {
+    state.currentId = 0;
+    state.source = null;
+    state.ds = null;
+    resetReport();
+    renderTabs();
+    els.dataInfoBar.hidden = true;
+    els.results.hidden = true;
+    els.warnings.innerHTML = '';
+    return;
+  }
+  selectTable(state.currentId === id ? state.tables[Math.min(at, state.tables.length - 1)].id : state.currentId, true);
+}
+
+function setMulti(on) {
+  state.multi = on;
+  els.chkMulti.checked = on;
+  renderTabs();
+}
+
+function renderTabs() {
+  var box = els.tableTabs;
+  box.innerHTML = '';
+  box.hidden = state.tables.length < 2 && !(state.multi && state.tables.length);
+  state.tables.forEach(function (t, i) {
+    var wrap = el('span', 'table-tab');
+    var open = el('button', 'btn', '表 ' + (i + 1) + '：' + t.name + (t.ds.kind === 'empty' ? '（無法分析）' : ''));
+    open.type = 'button';
+    setPressed(open, t.id === state.currentId);
+    open.addEventListener('click', function () { if (t.id !== state.currentId) selectTable(t.id, false); });
+    var del = el('button', 'btn', '×');
+    del.type = 'button';
+    del.title = '移除這張表';
+    del.setAttribute('aria-label', '移除表 ' + (i + 1) + '：' + t.name);
+    del.addEventListener('click', function () { removeTable(t.id); });
+    wrap.appendChild(open);
+    wrap.appendChild(del);
+    box.appendChild(wrap);
+  });
+  // 報告範圍：兩張以上可以分析的表時，預設綜合分析
+  var n = usableTables().length;
+  var scope = els.selScope.value || 'all';
+  els.selScope.innerHTML = '';
+  els.selScope.appendChild(new Option('綜合分析全部 ' + n + ' 張表', 'all'));
+  els.selScope.appendChild(new Option('只分析目前這張表', 'one'));
+  els.selScope.value = scope;
+  els.selScope.hidden = n < 2;
+  els.btnReport.textContent = n > 1 && scope === 'all' ? '產生綜合分析報告' : '產生分析報告';
+}
+
+function renderCross() {
+  var usable = usableTables();
+  state.cross = usable.length > 1 ? core.crossCorrelations(usable) : null;
+  var c = state.cross;
+  els.crossBlock.hidden = !c || (!c.pairs.length && !c.notes.length);
+  els.crossTable.innerHTML = '';
+  els.crossNotes.innerHTML = '';
+  if (!c) return;
+  if (c.pairs.length) {
+    els.crossTable.appendChild(table(['表 A', '指標 A', '表 B', '指標 B', '共同期數', 'r（水準值）', 'r（每期變動）'], c.pairs.map(function (p) {
+      return [p.tableA, p.a, p.tableB, p.b, String(p.n), p.r.toFixed(2), p.rChange === null ? '—' : p.rChange.toFixed(2)];
+    }), '不同表的指標之間的相關係數', 4));
+  }
+  c.notes.forEach(function (n) { els.crossNotes.appendChild(el('li', '', n)); });
+}
+
+function resetReport() {
+  if (state.controller) state.controller.abort();
+  state.messages = [];
+  state.transcript = '';
+  state.reportTables = [];
+  els.report.innerHTML = '';
+  els.reportActions.hidden = true;
+  els.followForm.hidden = true;
+  els.aiNote.textContent = '';
 }
 
 function sampleData() {
@@ -154,19 +300,43 @@ function sampleData() {
   rows.push(['資料來源：範例資料，僅供測試']);
   rows.push(['說明：112年4月門市營收受店面整修影響。']);
   setSource({ name: '範例資料', rows: rows, info: '內建範例' });
+  if (state.multi) setSource({ name: '範例資料：行銷', rows: sampleSecond(), info: '內建範例' });
+}
+
+/** 多表模式的第二張範例表：同一家店的行銷資料（期間比第一張晚半年開始）。 */
+function sampleSecond() {
+  var seed = 11;
+  function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647 - 0.5; }
+  var season = [0.92, 0.85, 0.95, 0.97, 1.0, 0.98, 1.02, 1.04, 0.96, 1.01, 1.08, 1.22];
+  var rows = [['範例資料（虛構）：某零售業行銷資料'], ['年月', '廣告費（萬元）', '會員數（人）', '促銷檔期（檔）']];
+  for (var i = 6; i < 42; i++) {
+    var y = 2021 + Math.floor(i / 12);
+    var m = i % 12 + 1;
+    rows.push([(y - 1911) + '年' + m + '月', ((38 + i * 0.9) * season[m - 1] * (1 + rnd() * 0.08)).toFixed(1),
+      String(Math.round(5200 + i * 160 + rnd() * 300)), String(m === 12 || m === 11 ? 3 : m === 6 ? 2 : 1)]);
+  }
+  return rows;
 }
 
 // ---------- 分析 ----------
 
+/** 目前這張表的內容有變（換工作表、行列互換）：重算並重來。 */
 function analyze() {
-  var ds = core.analyzeTable(state.source.rows, { transpose: state.transpose });
+  var t = currentTable();
+  t.source = state.source;
+  t.transpose = state.transpose;
+  computeTable(t);
+  showTable(true);
+}
+
+/** 把目前這張表畫出來。 */
+function showTable(reset) {
+  var t = currentTable();
+  var ds = t.ds;
   state.ds = ds;
-  state.messages = [];
-  state.transcript = '';
-  els.report.innerHTML = '';
-  els.reportActions.hidden = true;
-  els.followForm.hidden = true;
-  els.aiNote.textContent = '';
+  if (reset) resetReport();
+  renderTabs();
+  renderCross();
   renderWarnings(ds);
   els.dataInfoBar.hidden = false;
 
@@ -175,10 +345,10 @@ function analyze() {
     els.results.hidden = true;
     return;
   }
+  state.stats = t.stats;
+  state.corr = t.corr;
+  state.catStats = t.catStats;
   if (ds.kind === 'timeseries') {
-    state.stats = ds.series.map(function (s) { return core.seriesStats(s, ds.periods, ds.freq); });
-    state.corr = core.correlations(ds);
-    state.catStats = [];
     state.selected = defaultSelection(ds);
     state.slots = {};
     state.selected.forEach(assignSlot);
@@ -189,9 +359,6 @@ function analyze() {
       p1.label + '（' + ds.periods.length + ' 期）、' + ds.series.length + ' 個指標' + (ds.unit ? '，單位：' + ds.unit : '') +
       '｜' + state.source.info;
   } else {
-    state.stats = [];
-    state.corr = [];
-    state.catStats = ds.measures.map(function (m) { return core.categoricalStats(ds, m); });
     state.measureId = 0;
     els.dataInfo.textContent = (ds.title || state.source.name) + '：類別資料，' + ds.categories.length + ' 個「' + ds.labelHeader +
       '」、' + ds.measures.length + ' 個數值欄位' + (ds.unit ? '，單位：' + ds.unit : '') + '｜' + state.source.info;
@@ -889,24 +1056,117 @@ function updateThink() {
   if (!can) els.chkThink.checked = false;
 }
 
+/**
+ * 聯網查名詞與背景：請模型挑關鍵字 → 閘道搜尋、讀第一個網頁 → 整理成附在提示後面的參考資料。
+ * 回傳 { text, sources, queries }；查不到東西時 text 是空字串。
+ */
+function lookupWeb(tables, question, model, signal) {
+  function call(path, payload) {
+    return fetchJson(state.settings, path, { method: 'POST', body: payload, signal: signal });
+  }
+  els.aiNote.textContent = '🌐 正在決定要查什麼…';
+  return streamChat(state.settings, {
+    model: model,
+    messages: [{ role: 'system', content: core.LOOKUP_SYSTEM_PROMPT }, { role: 'user', content: core.buildLookupPrompt(tables, question) }],
+    think: els.chkThink.disabled ? undefined : false,
+    temperature: 0,
+    signal: signal
+  }, function () {}).then(function (r) { return r.content; }, function (err) {
+    if (err.name === 'AbortError') throw err;
+    return ''; // 模型沒回答就用備用的關鍵字
+  }).then(function (text) {
+    var queries = core.parseQueries(text, core.fallbackQueries(tables, question));
+    var items = [];
+    var failed = '';
+    return queries.reduce(function (p, q, i) {
+      return p.then(function () {
+        // 連續查太快會被搜尋引擎限制
+        return i ? new Promise(function (ok) { setTimeout(ok, 800); }) : null;
+      }).then(function () {
+        if (signal.aborted) throw new DOMException('aborted', 'AbortError');
+        els.aiNote.textContent = '🌐 搜尋「' + q + '」…';
+        return call('/gateway/web/search', { query: q, max: 5 });
+      }).then(function (b) {
+        var item = { query: q, results: b.results || [], page: null };
+        items.push(item);
+        var first = item.results[0];
+        if (!first) return null;
+        els.aiNote.textContent = '🌐 閱讀 ' + first.title.slice(0, 40) + '…';
+        return call('/gateway/web/fetch', { url: first.url, maxChars: 3000 }).then(function (page) { item.page = page; });
+      }).catch(function (err) {
+        if (err.name === 'AbortError') throw err; // 其他錯誤（搜尋失敗、網頁讀不到）就略過這一筆
+        if (!items.length || items[items.length - 1].query !== q) failed = err.message;
+      });
+    }, Promise.resolve()).then(function () {
+      var ctx = core.webContext(items);
+      return { text: ctx.text, sources: ctx.sources, queries: queries, error: failed };
+    });
+  });
+}
+
+function sourcesBlock(sources) {
+  var box = el('details', 'sources');
+  box.appendChild(el('summary', '', '網路參考來源（' + sources.length + '）'));
+  var ol = el('ol');
+  sources.forEach(function (s) {
+    var li = el('li');
+    var a = el('a', '', s.title);
+    a.href = s.url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    li.appendChild(a);
+    ol.appendChild(li);
+  });
+  box.appendChild(ol);
+  return box;
+}
+
+function renderSuggest() {
+  els.suggest.innerHTML = '';
+  if (!state.reportTables.length) return;
+  var cross = state.reportTables.length > 1 ? core.crossCorrelations(state.reportTables) : null;
+  core.suggestQuestions(state.reportTables, cross).forEach(function (q) {
+    var b = el('button', 'btn', q);
+    b.type = 'button';
+    b.addEventListener('click', function () { if (!state.controller) runChat(q); });
+    els.suggest.appendChild(b);
+  });
+}
+
 function runChat(question) {
   var ds = state.ds;
   if (!ds || ds.kind === 'empty') return;
   var model = els.selModel.value;
   if (!model) { alert('請先選擇模型'); return; }
   saveJson(STORE_MODEL, model);
-  if (!state.messages.length) {
-    state.messages = [
-      { role: 'system', content: core.REPORT_SYSTEM_PROMPT },
-      { role: 'user', content: core.buildPrompt(ds, state.stats, state.corr, state.catStats, '') }
-    ];
+  var first = !state.messages.length;
+  var userMessage;
+  if (first) {
+    // 報告的範圍：多表模式預設綜合全部的表；追問沿用同一批
+    var usable = usableTables();
+    state.reportTables = usable.length > 1 && els.selScope.value !== 'one' ? usable : [currentTable()];
+    var tables = state.reportTables;
+    var multi = tables.length > 1;
+    userMessage = {
+      role: 'user',
+      content: multi ? core.buildMultiPrompt(tables, core.crossCorrelations(tables), '')
+        : core.buildPrompt(tables[0].ds, tables[0].stats, tables[0].corr, tables[0].catStats, '')
+    };
+    state.messages = [{ role: 'system', content: multi ? core.MULTI_REPORT_SYSTEM_PROMPT : core.REPORT_SYSTEM_PROMPT }, userMessage];
     els.report.innerHTML = '';
     state.transcript = '';
   } else {
-    state.messages.push({ role: 'user', content: question });
+    userMessage = { role: 'user', content: question };
+    state.messages.push(userMessage);
   }
   var section = el('section', 'report-part');
   if (question) section.appendChild(el('h3', 'followup-q', '追問：' + question));
+  else if (state.reportTables.length > 1) {
+    section.appendChild(el('p', 'web-note', '綜合分析 ' + state.reportTables.length + ' 張表：' + state.reportTables.map(function (t) { return t.name; }).join('、')));
+  }
+  var webNote = el('p', 'web-note');
+  webNote.hidden = true;
+  section.appendChild(webNote);
   var body = el('div', 'md');
   section.appendChild(body);
   els.report.appendChild(section);
@@ -917,6 +1177,18 @@ function runChat(question) {
   var started = Date.now();
   var last = null;
   var pending = false;
+  var sources = [];
+  var web = !els.chkWeb.checked ? Promise.resolve() : lookupWeb(state.reportTables, question, model, controller.signal).then(function (found) {
+    webNote.hidden = false;
+    if (!found.text) { webNote.textContent = '🌐 查了「' + found.queries.join('」「') + '」，' + (found.error ? '但是' + found.error : '沒有找到可用的資料') + '，以下只根據統計結果。'; return; }
+    webNote.textContent = '🌐 查了「' + found.queries.join('」「') + '」，參考 ' + found.sources.length + ' 個來源（網路資料可能有誤，數字仍以程式計算為準）。';
+    sources = found.sources;
+    userMessage.content += '\n\n' + found.text;
+  }, function (err) {
+    if (err.name === 'AbortError') throw err;
+    webNote.hidden = false;
+    webNote.textContent = '🌐 聯網查詢失敗（' + err.message + '），以下只根據統計結果。';
+  });
   function paint(done) {
     var parts = splitThink(last ? last.content : '', last ? last.thinking : '');
     var html = '';
@@ -924,44 +1196,53 @@ function runChat(question) {
     html += renderMarkdown(parts.answer || (done ? '' : '…'));
     body.innerHTML = html;
   }
-  els.aiNote.textContent = '分析中…（第一次載入模型需要一點時間）';
-  streamChat(state.settings, {
-    model: model,
-    messages: state.messages,
-    think: els.chkThink.disabled ? undefined : els.chkThink.checked,
-    temperature: 0.3,
-    signal: controller.signal
-  }, function (r) {
-    last = r;
-    if (pending) return;
-    pending = true;
-    requestAnimationFrame(function () { pending = false; paint(false); });
+  web.then(function () {
+    els.aiNote.textContent = '分析中…（第一次載入模型需要一點時間）';
+    return streamChat(state.settings, {
+      model: model,
+      messages: state.messages,
+      think: els.chkThink.disabled ? undefined : els.chkThink.checked,
+      temperature: 0.3,
+      signal: controller.signal
+    }, function (r) {
+      last = r;
+      if (pending) return;
+      pending = true;
+      requestAnimationFrame(function () { pending = false; paint(false); });
+    });
   }).then(function (r) {
     last = r;
     paint(true);
     var answer = splitThink(r.content, r.thinking).answer.trim();
     state.messages.push({ role: 'assistant', content: answer });
     state.transcript += (question ? '\n\n---\n\n### 追問：' + question + '\n\n' : '') + answer;
+    if (sources.length) {
+      section.appendChild(sourcesBlock(sources));
+      state.transcript += '\n\n網路參考來源：\n' + sources.map(function (s) { return s.n + '. [' + s.title.replace(/[\[\]]/g, ' ') + '](' + s.url + ')'; }).join('\n');
+    }
     var speed = tokensPerSecond(r);
     els.aiNote.textContent = model + ' · ' + ((Date.now() - started) / 1000).toFixed(1) + ' 秒' + (speed ? ' · ' + speed : '') +
       '。AI 的解讀可能有誤，重要結論請對照上方的統計表。';
   }).catch(function (err) {
+    if (state.controller !== controller) return; // 資料換了，這次的結果不要了
     if (err.name === 'AbortError') {
       paint(true);
       els.aiNote.textContent = '已停止';
-      if (!question) state.messages = [];
+      if (first) state.messages = [];
       else state.messages.pop();
       return;
     }
     body.appendChild(el('p', 'error', '⚠ ' + err.message));
     els.aiNote.textContent = '';
-    if (!question) state.messages = [];
+    if (first) state.messages = [];
     else state.messages.pop();
   }).then(function () {
+    if (state.controller !== controller) return;
     state.controller = null;
     setRunning(false);
     els.reportActions.hidden = !state.transcript;
     els.followForm.hidden = !state.transcript;
+    renderSuggest();
   });
 }
 
@@ -973,6 +1254,26 @@ function setRunning(on) {
 
 function reportMarkdown() {
   var ds = state.ds;
+  var multi = state.reportTables.length > 1;
+  if (multi) {
+    var out = ['# 綜合分析報告（' + state.reportTables.length + ' 張表）', '',
+      '- 產生時間：' + new Date().toLocaleString('zh-TW', { hour12: false }),
+      '- 模型：' + els.selModel.value + '（AI 解讀可能有誤，數字以附錄的程式計算結果為準）',
+      '- 資料：' + state.reportTables.map(function (t) { return t.name; }).join('、'), '', state.transcript, '', '---', '', '## 附錄：自動摘要（程式計算）'];
+    state.reportTables.forEach(function (t) {
+      out.push('', '### ' + t.name, '');
+      if (t.ds.kind === 'timeseries') t.ds.series.slice(0, 12).forEach(function (s, i) { out.push('- ' + core.describeSeries(s, t.stats[i], core.displayUnit(s))); });
+      else t.ds.measures.forEach(function (m, i) { out.push('- ' + core.describeCategory(m, t.catStats[i])); });
+    });
+    var cross = core.crossCorrelations(state.reportTables);
+    if (cross.pairs.length) {
+      out.push('', '## 附錄：跨表相關係數', '', '| 表 A | 指標 A | 表 B | 指標 B | 共同期數 | r（水準值） | r（每期變動） |', '| --- | --- | --- | --- | --- | --- | --- |');
+      cross.pairs.forEach(function (p) {
+        out.push('| ' + [p.tableA, p.a, p.tableB, p.b, p.n, p.r.toFixed(2), p.rChange === null ? '—' : p.rChange.toFixed(2)].map(function (c) { return String(c).replace(/\|/g, '／'); }).join(' | ') + ' |');
+      });
+    }
+    return out.join('\n');
+  }
   var lines = ['# ' + (ds.title || state.source.name) + ' 分析報告', '',
     '- 產生時間：' + new Date().toLocaleString('zh-TW', { hour12: false }),
     '- 模型：' + els.selModel.value + '（AI 解讀可能有誤，數字以附錄統計表為準）', '', state.transcript, '', '---', '', '## 附錄：自動摘要（程式計算）', ''];
@@ -995,7 +1296,7 @@ function setPressed(btn, on) { btn.setAttribute('aria-pressed', on ? 'true' : 'f
 
 function bind() {
   els.fileData.addEventListener('change', function () {
-    if (els.fileData.files[0]) readFile(els.fileData.files[0]);
+    readFiles(els.fileData.files);
     els.fileData.value = '';
   });
   ['dragenter', 'dragover'].forEach(function (t) {
@@ -1006,15 +1307,25 @@ function bind() {
   });
   els.dropzone.addEventListener('drop', function (e) {
     e.preventDefault();
-    if (e.dataTransfer.files[0]) readFile(e.dataTransfer.files[0]);
+    readFiles(e.dataTransfer.files);
   });
   els.btnSample.addEventListener('click', sampleData);
   els.btnParsePaste.addEventListener('click', function () {
     var text = els.txtPaste.value;
     if (!text.trim()) return;
     var delim = text.indexOf('\t') >= 0 ? '\t' : core.detectDelimiter(text);
-    setSource({ name: '貼上的資料', rows: core.parseCsv(text, delim), info: '貼上，' + delimName(delim) });
+    setSource({ name: '貼上的資料', rows: core.parseCsv(text, delim), info: '貼上，' + delimName(delim), file: false });
+    if (state.multi) els.txtPaste.value = ''; // 方便接著貼下一張
   });
+  els.chkMulti.addEventListener('change', function () {
+    setMulti(els.chkMulti.checked);
+    if (!state.multi && state.tables.length > 1) {
+      // 關掉多表模式：只留目前看的這張
+      state.tables = [currentTable()];
+      selectTable(state.currentId, true);
+    }
+  });
+  els.selScope.addEventListener('change', renderTabs);
   els.selSheet.addEventListener('change', function () {
     var src = state.source;
     src.sheet = els.selSheet.value;
@@ -1076,7 +1387,7 @@ function bind() {
     });
   });
   els.btnDownloadReport.addEventListener('click', function () {
-    var name = (state.ds.title || state.source.name || '統計分析').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60);
+    var name = (state.reportTables.length > 1 ? '綜合分析' : state.ds.title || state.source.name || '統計分析').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60);
     downloadText(name + '-分析報告.md', reportMarkdown(), 'text/markdown');
   });
 
@@ -1100,7 +1411,7 @@ function bind() {
 function init() {
   markNav();
   ['main', 'dropzone', 'fileData', 'btnSample', 'txtPaste', 'btnParsePaste', 'dataInfoBar', 'dataInfo', 'lblSheet', 'selSheet',
-    'btnTranspose', 'warnings', 'results', 'kpis', 'summaryList', 'tsControls', 'seriesPicker', 'btnRaw', 'btnIndex',
+    'btnTranspose', 'warnings', 'results', 'chkMulti', 'tableTabs', 'crossBlock', 'crossTable', 'crossNotes', 'selScope', 'chkWeb', 'suggest', 'kpis', 'summaryList', 'tsControls', 'seriesPicker', 'btnRaw', 'btnIndex',
     'btnLineTable', 'lineWrap', 'lineLegend', 'lineTable', 'yoyBlock', 'hYoy', 'selYoy', 'btnYoyTable', 'yoyWrap', 'yoyTable',
     'catBlock', 'selMeasure', 'btnCatTable', 'catWrap', 'catTable', 'statsTable', 'corrBlock', 'corrTable', 'selModel',
     'chkThink', 'btnReport', 'btnStop', 'aiNote', 'report', 'reportActions', 'btnCopyReport', 'btnDownloadReport',

@@ -117,9 +117,16 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 
 **API 串接說明** `api-guide.html` + `api-guide.js`（對話頁側欄的「🔌 API 串接說明」）：給要呼叫模型的其他程式看的。依填入的位址、Key、模型產生 curl／PowerShell／C#（OpenAI SDK、HttpClient）／Python／JavaScript 範例，「測試連線」會從瀏覽器打 `/v1/chat/completions`；另有端點表、常用做法與錯誤碼。和 `guide.html` 共用 `style.css` 的 `.guide` 樣式。改範例時注意：沒填 Key 的示意文字必須是 ASCII（標頭放中文，fetch 與 HttpClient 會丟例外）；PowerShell 5.1 的內容要先轉 UTF-8 位元組；閘道的行為有改（驗證、錯誤碼、上限）要同步更新這一頁的說明。2026-12-27 用模擬 Ollama 實際執行過 Python 以外的每個範例（這台沒有 Python）。
 
+**統計分析：多表、聯網、追問**（2026-12-29，使用者要求；網頁 `stats.js` 與 API 共用 `stats-core.js` 的同一組函式）
+
+- 多表模式：網頁勾「多表模式」後新資料是加入而不是取代（`state.tables`，最多 8 張；一次選多個檔案、Excel 多張工作表都各算一張），畫面一次看一張。報告用 `MULTI_REPORT_SYSTEM_PROMPT` 與 `buildMultiPrompt`（放不下時每張表附的原始資料從 24 期降到 12、6、0）；`crossCorrelations` 算不同表的指標之間的相關（同頻率、共同期間至少 6 期）。API 是 `tables: [{ name, csv | rows }]`，回 `kind: "multi"`。
+- 兩個都有長期趨勢的指標，水準值的 r 很容易到 1.00，qwen3.5:9b 實測會寫成「強烈因果」，所以提示詞要求看「變動 r」，建議追問也挑變動 r 最高的那一對。
+- 聯網查名詞（網頁的「🌐 聯網查名詞與背景」、API 的 `web: true`）：先請模型用 `LOOKUP_SYSTEM_PROMPT` 挑最多 3 個關鍵字（`parseQueries`，沒照格式就用 `fallbackQueries`）→ 閘道搜尋、讀第一個網頁 → `webContext` 整理成附在提示後面的參考資料與來源編號。不用工具呼叫迴圈（9b 在這種長提示下不穩）。DuckDuckGo 連續查幾次就會暫時限流（實測時遇到），所以每次搜尋間隔 0.8 秒，失敗時報告照寫並說明原因（API 的 `webError`）。
+- 追問：網頁本來就有（報告下方），這次加上 `suggestQuestions` 產生的建議問題；API 用 `history`（之前的問答）加 `question`，資料要重送。
+
 **API 的統計分析模式** `POST /gateway/stats/analyze`（`StatsEndpoints.cs`；說明在 `api-guide.html` 的「統計分析模式」）
 
-- 輸入：JSON（`csv` 或 `rows`，另有 `report`、`question`、`model`、`transpose`、`unit`、`delimiter`），或直接送 CSV 文字（`Content-Type: text/*`，選項放網址參數；UTF-8、UTF-16、Big5 都可以）。上限 20 MB、40 萬個儲存格。
+- 輸入：JSON（`csv` 或 `rows`，多表用 `tables`，另有 `web`、`history`、`report`、`question`、`model`、`transpose`、`unit`、`delimiter`），或直接送 CSV 文字（`Content-Type: text/*`，選項放網址參數；UTF-8、UTF-16、Big5 都可以）。上限 20 MB、40 萬個儲存格。
 - 輸出：統計量（`series[].stats` 或 `measures[].stats`）、`summary`（每個指標一句話，和網頁的「重點摘要」相同）、`report`（模型寫的 Markdown）。資料無法分析回 422；報告產生不了（暫停、Ollama 連不上、逾時）仍回 200，`report` 是 null、原因在 `reportError`。
 - 計算不另外用 C# 重寫：閘道用 Jint（JS 直譯器）載入 `wwwroot/stats-api.js`，每個請求一個新的 Engine（30 秒逾時、同時最多 2 個）。Jint 的 `LimitMemory` 算的是累計配置量，不是同時佔用量，所以設得很寬。
 - **`stats-core.js` 不能用 `toLocaleString`、`Intl` 這類各引擎結果不同的功能**（Jint 的四捨五入和 V8 不一樣）；`fmt` 因此改成自己對最短十進位字串進位。改了引擎後，除了跑兩個單元測試，最好再比對一次閘道與 Node 的輸出（2026-12-27 用時間序列、類別、20,000 列三份資料比對，JSON 逐字相同）。

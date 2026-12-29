@@ -89,7 +89,10 @@
           <tr><th>欄位</th><th>說明</th></tr>
           <tr><td><code>csv</code></td><td>CSV 文字。和 <code>rows</code> 擇一。</td></tr>
           <tr><td><code>rows</code></td><td>二維陣列，第一列是欄位名稱，例如 <code>[["年月","營收"],["2024-01",120],["2024-02",135]]</code>。儲存格可以是數字或文字。</td></tr>
+          <tr><td><code>tables</code></td><td><b>多表模式</b>：一次送 2～8 張表做綜合分析，取代 <code>csv</code>／<code>rows</code>。每個元素是一張表：<code>{"name":"營運","csv":"…"}</code> 或 <code>{"name":"行銷","rows":[…]}</code>，也可以各自帶 <code>transpose</code>、<code>unit</code>、<code>delimiter</code>。</td></tr>
           <tr><td><code>report</code></td><td>要不要請模型寫報告，預設 <code>true</code>。</td></tr>
+          <tr><td><code>web</code></td><td><code>true</code> 表示寫報告前先上網查資料裡的專有名詞、指標定義與背景（伺服器自己搜尋，最多查 3 次），預設 <code>false</code>。數字仍然只用程式算的；會多花十幾秒。</td></tr>
+          <tr><td><code>history</code></td><td><b>追問</b>：把之前的問答接著送回來，例如 <code>[{"role":"assistant","content":"上一次的 report"}]</code>（<code>role</code> 是 <code>user</code> 或 <code>assistant</code>，最多 20 則），並在 <code>question</code> 放新的問題。資料（<code>csv</code>／<code>rows</code>／<code>tables</code>）要再送一次，伺服器不會記住上一次的內容。</td></tr>
           <tr><td><code>question</code></td><td>想問的問題。有填的話，報告會針對這個問題回答，而不是寫完整報告。</td></tr>
           <tr><td><code>model</code></td><td>寫報告的模型，不填則用伺服器的主力模型。</td></tr>
           <tr><td><code>transpose</code></td><td><code>true</code> 表示先把行列互換（期間排在第一列而不是第一欄，而自動判斷不對時使用）。</td></tr>
@@ -102,7 +105,10 @@
       <div class="table-wrap">
         <table class="ep">
           <tr><th>欄位</th><th>說明</th></tr>
-          <tr><td><code>kind</code></td><td><code>"timeseries"</code>（時間序列）或 <code>"categorical"</code>（類別資料）。</td></tr>
+          <tr><td><code>kind</code></td><td><code>"timeseries"</code>（時間序列）、<code>"categorical"</code>（類別資料），或多表模式的 <code>"multi"</code>。</td></tr>
+          <tr><td><code>tables</code></td><td>只有多表模式：每張表各自的結果（<code>name</code> 加上單表時的所有欄位）。這時最外層的 <code>summary</code> 是全部表的摘要，每句前面有【表名】。</td></tr>
+          <tr><td><code>crossCorrelations</code>、<code>crossNotes</code></td><td>只有多表模式：不同表的指標之間的相關係數（用共同的期間對齊；<code>r</code> 是水準值、<code>rChange</code> 是每期變動，兩個指標都有長期趨勢時要看 <code>rChange</code>），以及無法比較的原因（頻率不同、重疊不到 6 期）。</td></tr>
+          <tr><td><code>sources</code>、<code>webQueries</code>、<code>webError</code></td><td>只有 <code>web: true</code>：參考的網頁（編號、標題、網址，報告裡用 [1] 這樣的編號引用）、實際查的關鍵字，以及沒查到資料的原因（搜尋失敗不影響報告，照樣只根據統計結果寫）。</td></tr>
           <tr><td><code>summary</code></td><td>字串陣列，每個指標一句話的摘要，可以直接顯示給使用者。</td></tr>
           <tr><td><code>report</code></td><td>模型寫的 Markdown 報告；沒有要求報告或產生失敗時是 <code>null</code>。</td></tr>
           <tr><td><code>reportError</code></td><td>報告沒有產生的原因（例如伺服器暫停 AI、模型不存在）。<b>這時狀態碼仍是 200</b>，統計量照常回傳，請檢查這個欄位。</td></tr>
