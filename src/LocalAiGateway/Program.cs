@@ -592,13 +592,15 @@ public class AuthGuard(GatewayOptions options)
 
     public static bool IsAdminPath(PathString path) => AdminPaths.Any(p => path.StartsWithSegments(p));
 
-    // 經過 Tailscale serve 或其他反向代理時，來源雖是 127.0.0.1 但實際是遠端，不能視為本機
+    // 經過 Tailscale serve 或其他反向代理時，來源雖是 127.0.0.1 但實際是遠端，不能視為本機。
+    // X-AiLocalSync-Check：AiLocalSync 替遠端的網頁發的檢查請求（網址檢查、頁面檢查）。工具跑在伺服器這台電腦時來源也是 127.0.0.1，
+    // 不擋的話，拿得到任何一把 Key 的人就能經由檢查功能使用只限本機的服務開關與模型管理
     public static bool IsTrulyLocal(HttpContext ctx)
     {
         var ip = ctx.Connection.RemoteIpAddress;
         if (ip is null || !IPAddress.IsLoopback(ip)) return false;
         var h = ctx.Request.Headers;
-        return !h.ContainsKey("X-Forwarded-For") && !h.ContainsKey("Forwarded") && !h.ContainsKey("Tailscale-User-Login");
+        return !h.ContainsKey("X-Forwarded-For") && !h.ContainsKey("Forwarded") && !h.ContainsKey("Tailscale-User-Login") && !h.ContainsKey("X-AiLocalSync-Check");
     }
 
     public AuthResult Check(HttpContext ctx)

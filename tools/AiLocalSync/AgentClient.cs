@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.WebSockets;
 using System.Text;
@@ -11,7 +12,8 @@ namespace AiLocalSync;
 /// 主動連到閘道的 WebSocket（/gateway/sync/agent），收到請求就交給 <see cref="FileService"/>，把結果送回去。
 /// 斷線會自動重連；API Key 被拒絕時直接停止（一直重試會讓閘道把這台電腦的 IP 鎖住）。
 /// </summary>
-public sealed class AgentClient(SyncConfig config, string? apiKey, FileService files, IReadOnlyList<SyncRoot> roots, SyncLimits limits, Action<string> log)
+public sealed class AgentClient(SyncConfig config, string? apiKey, FileService files, IReadOnlyList<SyncRoot> roots, SyncLimits limits, Action<string> log,
+    CheckService? checks = null, IReadOnlyCollection<string>? runnableFolders = null)
 {
     public const int ProtocolVersion = 1;
     private const int MaxMessageBytes = 8 * 1024 * 1024;
@@ -82,7 +84,13 @@ public sealed class AgentClient(SyncConfig config, string? apiKey, FileService f
         ["deviceName"] = config.DeviceName,
         ["version"] = typeof(AgentClient).Assembly.GetName().Version?.ToString(3),
         // 只送名稱與是否可寫，不把本機的完整路徑告訴伺服器
-        ["folders"] = new JsonArray(roots.Select(r => (JsonNode)new JsonObject { ["name"] = r.Name, ["writable"] = r.Writable }).ToArray()),
+        ["folders"] = new JsonArray(roots.Select(r => (JsonNode)new JsonObject
+        {
+            ["name"] = r.Name, ["writable"] = r.Writable,
+            ["allowRun"] = runnableFolders?.Contains(r.Name, StringComparer.OrdinalIgnoreCase) == true
+        }).ToArray()),
+        // 這個版本支援的額外操作；舊版閘道會忽略
+        ["features"] = new JsonArray(checks is null ? [] : [(JsonNode)"check"]),
         ["limits"] = new JsonObject { ["maxFileBytes"] = limits.MaxFileBytes, ["maxListEntries"] = limits.MaxListEntries }
     };
 
@@ -92,6 +100,11 @@ public sealed class AgentClient(SyncConfig config, string? apiKey, FileService f
         var sendLock = new SemaphoreSlim(1, 1);
         var slots = new SemaphoreSlim(4, 4); // 同時處理的請求數
         var buffer = new byte[64 * 1024];
+        // 執行中的檢查：閘道送 cancel（網頁按了停止）或連線中斷時要能中止，不讓指令白跑
+        var running = new ConcurrentDictionary<string, CancellationTokenSource>();
+        using var connection = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        try
+        {
         using var message = new MemoryStream();
         while (ws.State == WebSocketState.Open)
         {
@@ -128,6 +141,37 @@ public sealed class AgentClient(SyncConfig config, string? apiKey, FileService f
                 doc.Dispose();
                 continue;
             }
+            if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("type", out type) && type.ValueKind == JsonValueKind.String && type.GetString() == "cancel")
+            {
+                if (root.TryGetProperty("id", out var target) && target.ValueKind == JsonValueKind.String && running.TryGetValue(target.GetString()!, out var toCancel))
+                    try { toCancel.Cancel(); } catch (ObjectDisposedException) { /* 剛好結束 */ }
+                doc.Dispose();
+                continue;
+            }
+            var op = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("op", out var opValue) && opValue.ValueKind == JsonValueKind.String ? opValue.GetString() : null;
+            if (checks is not null && CheckService.Handles(op))
+            {
+                // 檢查可能跑好幾分鐘：不佔用讀寫檔案的名額（同一個資料夾同時只跑一組，由 CheckService 控制）
+                var requestId = root.TryGetProperty("id", out var idValue) && idValue.ValueKind == JsonValueKind.String ? idValue.GetString()! : "";
+                var cts = CancellationTokenSource.CreateLinkedTokenSource(connection.Token);
+                running[requestId] = cts;
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var reply = await checks.DispatchAsync(doc.RootElement, cts.Token);
+                        await SendAsync(ws, sendLock, reply, ct);
+                    }
+                    catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException or IOException) { /* 連線已經斷了，結果送不回去 */ }
+                    finally
+                    {
+                        running.TryRemove(new KeyValuePair<string, CancellationTokenSource>(requestId, cts));
+                        cts.Dispose();
+                        doc.Dispose();
+                    }
+                }, CancellationToken.None);
+                continue;
+            }
 
             await slots.WaitAsync(ct);
             _ = Task.Run(async () =>
@@ -141,6 +185,8 @@ public sealed class AgentClient(SyncConfig config, string? apiKey, FileService f
                 finally { doc.Dispose(); slots.Release(); }
             }, CancellationToken.None);
         }
+        }
+        finally { connection.Cancel(); }
         return true;
     }
 
