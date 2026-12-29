@@ -10,6 +10,10 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 - **閘道** `src/LocalAiGateway`（.NET 8，Windows 服務 `LocalAiGateway`，`:8686`）：API Key 驗證（本機可免 Key）、錯誤次數鎖定、CORS、轉送 `/v1/*` 與 `/api/*` 到 Ollama、提供網頁、聯網搜尋、服務開關。
 - **網頁** `wwwroot`：對話 `index.html`、旅遊剪輯 `travel.html`、統計分析 `stats.html`、VS Code 連線教學 `guide.html`、API 串接說明 `api-guide.html`；可以安裝成 App（`manifest.webmanifest`）。
 - **安裝** `install.ps1`（`install.cmd` 以系統管理員執行）、`uninstall.ps1`、`scripts/setup-vscode.ps1`（VS Code 內建 Agent 的模型設定 `chatLanguageModels.json`，以及做自動補完的 Continue 設定；閘道也在 `/setup-vscode.ps1` 提供下載）。
+- **免 UAC 更新正式服務** `scripts/update-server.ps1`（2026-12-29，使用者要求：遠端時也要能直接修正，並同意這兩種做法）：
+  - `-WebOnly`：只改 `wwwroot` 時用。把有變動的檔案複製到 `C:\AiLocal\gateway\wwwroot`（使用者帳號可寫），不重啟服務，重新整理網頁就生效。
+  - 不加參數：C# 有改時用。觸發排程工作 `AiLocal-UpdateGateway`（`install.ps1` 建立，以安裝者帳號、最高權限執行 `update-gateway.ps1`）：先建置到 `C:\AiLocal\.update-build`，成功才停服務、換檔、啟動、檢查 `/health`；進度在 `C:\AiLocal\update.log`，最後一行是 `RESULT: OK` 或 `RESULT: FAILED …`。只有安裝者登入時才能執行。
+  - 模型、FFmpeg、防火牆、API Key、VS Code 設定仍然要使用者跑 `install.cmd`。更新完照樣要在 :8686 實測。
 - **新增 API Key** `scripts/add-api-keys.cmd`（呼叫 `add-api-keys.ps1`，需要系統管理員）：在設定檔的 `Gateway.ApiKeys` 後面加幾組（預設 3，`-Count` 可改），保留原有的並重新啟動閘道；新的 Key 只顯示在視窗裡。Claude 讀不到設定檔，要使用者自己執行。
 - **專案開發模式** `scripts/new-project.ps1`：在使用者的電腦建立專案骨架與 AI 開發檔案（`AGENTS.md`、`docs/需求｜規格｜任務.md`、VS Code 自訂 Agent「專案開發」），類型 console、service、winforms、node、html。
 - **模型目錄** `models.json`：`role`（main、autocomplete、embed、coder-max、general、reasoning、coder）決定網頁、旅遊剪輯、統計分析與 VS Code 的預設模型；`minRamGB` 讓安裝程式略過記憶體不夠的模型；`retired` 是被取代的舊模型（只提示 `ollama rm`，不自動刪）；`agentVariants` 是安裝時用 Modelfile 建立的大上下文版本（`-agent`，給 VS Code Agent 與專案開發）；Ollama 低於 `minOllamaVersion` 時安裝程式會自動更新。

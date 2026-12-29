@@ -24,6 +24,7 @@ Stop-Service LocalAiGateway -Force -ErrorAction SilentlyContinue
 Write-Host '停止並移除 Ollama 排程…'
 Stop-ScheduledTask -TaskName 'AiLocal-Ollama' -ErrorAction SilentlyContinue
 Unregister-ScheduledTask -TaskName 'AiLocal-Ollama' -Confirm:$false -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName 'AiLocal-UpdateGateway' -Confirm:$false -ErrorAction SilentlyContinue
 Get-Process -Name 'ollama' -ErrorAction SilentlyContinue | Stop-Process -Force
 
 Write-Host '移除防火牆規則…'

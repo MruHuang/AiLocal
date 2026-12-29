@@ -435,6 +435,24 @@ if (-not $svc) {
 & sc.exe failure $serviceName reset= 86400 actions= restart/5000/restart/5000/restart/30000 | Out-Null
 Start-Service $serviceName
 
+# 免 UAC 的閘道更新：排程工作以最高權限執行 update-gateway.ps1，安裝它的帳號之後用一般權限就能觸發
+# （scripts\update-server.ps1）。只有那個帳號登入時才能執行；不需要時可在「工作排程器」刪除 AiLocal-UpdateGateway。
+Step '建立免 UAC 的閘道更新工作（AiLocal-UpdateGateway）'
+try {
+    $updateScript = Join-Path $RepoRoot 'scripts\update-gateway.ps1'
+    $updateUser = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $updateAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument (
+        "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$updateScript`" -InstallDir `"$InstallDir`" -RepoRoot `"$RepoRoot`"")
+    $updatePrincipal = New-ScheduledTaskPrincipal -UserId $updateUser -LogonType Interactive -RunLevel Highest
+    $updateSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
+    Register-ScheduledTask -TaskName 'AiLocal-UpdateGateway' -Action $updateAction -Principal $updatePrincipal `
+        -Settings $updateSettings -Force | Out-Null
+    Ok "之後更新閘道不用再按 UAC：scripts\update-server.ps1（只改網頁時加 -WebOnly）"
+} catch {
+    Warn "無法建立更新工作：$($_.Exception.Message)（不影響使用，更新時改跑 install.cmd）"
+}
+
 Step '設定防火牆'
 Get-NetFirewallRule -DisplayName 'AiLocal Gateway' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 New-NetFirewallRule -DisplayName 'AiLocal Gateway' -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow -Profile Any | Out-Null
