@@ -578,7 +578,6 @@ function powerAction(state, els, action, busyText) {
 }
 
 /**
-  setTimeout(refreshActivity, 800); // 開了禮讓排隊時，馬上顯示「排隊中」
  * 自主模式的一步：把這則回答的檔案寫回資料夾，開啟頁面檢查；有問題就把錯誤交給模型修正（最多 MAX_AUTO_ROUNDS 輪）。
  * 只檢查得了「不用伺服器的靜態網頁」：需要建置、執行或連到伺服器的檢查要靠 AiLocalSync。
  */
@@ -605,6 +604,7 @@ function autoStep(state, els, chat, reply) {
   var controller = new AbortController();
   state.controller = controller;
   els.btnStop.hidden = false;
+  setTimeout(refreshActivity, 800); // 開了禮讓排隊時，馬上顯示「排隊中」
   els.btnSend.disabled = true;
   els.statusText.textContent = '🤖 自主模式：寫回並檢查中…';
   function release() {
