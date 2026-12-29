@@ -349,7 +349,7 @@ export function replyReserve(contextLength) {
 // ---------- 附加資料夾 ----------
 
 // 建置產物、套件與版本控制資料夾：整個略過（也不往下讀，node_modules 可能有幾萬個檔案）
-export var IGNORED_DIRS = ['.git', '.svn', '.hg', '.vs', '.vscode', '.idea', 'bin', 'obj', 'node_modules', 'packages', 'dist',
+export var IGNORED_DIRS = ['.ailocal-backup', '.git', '.svn', '.hg', '.vs', '.vscode', '.idea', 'bin', 'obj', 'node_modules', 'packages', 'dist',
   'build', 'out', 'target', '.next', '.nuxt', '.cache', 'coverage', '__pycache__', '.venv', 'venv', '.gradle', 'TestResults'];
 
 var TEXT_EXT = ['cs', 'vb', 'fs', 'csproj', 'vbproj', 'fsproj', 'sln', 'props', 'targets', 'razor', 'cshtml', 'aspx', 'ascx', 'xaml',
@@ -418,4 +418,208 @@ export function folderTreeText(paths, limit) {
  */
 export function writableFiles(files) {
   return files.filter(function (f) { return f.named && !f.partial && safePath(f.name) === f.name; });
+}
+
+// ---------- 自主模式：在沙箱裡開啟靜態網頁檢查有沒有錯誤 ----------
+
+/** 把頁面裡的相對路徑換成資料夾內的路徑；外部網址、data:、跳出資料夾的路徑回傳 null。 */
+export function resolveRel(basePath, ref) {
+  ref = String(ref || '').trim().split('#')[0].split('?')[0];
+  if (!ref || /^[a-z][a-z0-9+.-]*:/i.test(ref) || ref.indexOf('//') === 0) return null;
+  var parts = ref.charAt(0) === '/' ? [] : String(basePath || '').split('/').slice(0, -1);
+  var segments = ref.split('/');
+  for (var i = 0; i < segments.length; i++) {
+    var s = segments[i];
+    if (!s || s === '.') continue;
+    if (s === '..') {
+      if (!parts.length) return null;
+      parts.pop();
+    } else {
+      parts.push(s);
+    }
+  }
+  return parts.join('/');
+}
+
+/** 模組裡 import 的路徑（靜態 import、export … from、import('…')）。 */
+export function moduleImports(code) {
+  var found = [];
+  var re = /(?:\bimport\s*(?:[\w*${}\s,]+\s*from\s*)?|\bexport\s*(?:\*|\{[^}]*\})\s*(?:as\s+\w+\s*)?from\s*|\bimport\s*\(\s*)(['"])([^'"\n]+)\1/g;
+  var m;
+  while ((m = re.exec(code))) found.push({ spec: m[2], index: m.index + m[0].length - m[2].length - 1, quote: m[1] });
+  return found;
+}
+
+function dataUrl(code, path) {
+  return 'data:text/javascript;charset=utf-8,' + encodeURIComponent(code + '\n//# sourceURL=' + path);
+}
+
+/**
+ * 把一個 ES 模組和它 import 的檔案包成 data: 網址（沙箱裡沒有伺服器可以提供檔案）。
+ * getText(path) 回傳 Promise<string|null>。回傳 Promise<網址>；找不到的檔案記在 state.missing。
+ */
+export function bundleModule(path, getText, state) {
+  state.cache = state.cache || {};
+  state.stack = state.stack || [];
+  // 先看是不是繞回自己：這時快取裡是還沒完成的結果，直接等它會永遠等不到
+  if (state.stack.indexOf(path) >= 0) {
+    return Promise.reject(new Error('模組互相 import（' + state.stack.concat(path).join(' → ') + '），自動檢查不支援'));
+  }
+  if (state.cache[path]) return state.cache[path];
+  var stack = state.stack.concat(path);
+  var job = getText(path).then(function (code) {
+    if (code == null) {
+      state.missing.push(path);
+      return dataUrl('throw new Error(' + JSON.stringify('找不到檔案 ' + path) + ');', path);
+    }
+    var imports = moduleImports(code).filter(function (i) { return /^\.{0,2}\//.test(i.spec); });
+    return Promise.all(imports.map(function (i) {
+      var target = resolveRel(path, i.spec);
+      if (target == null) return null;
+      return bundleModule(target, getText, { cache: state.cache, stack: stack, missing: state.missing });
+    })).then(function (urls) {
+      var out = '';
+      var pos = 0;
+      imports.forEach(function (i, n) {
+        if (!urls[n]) return;
+        out += code.slice(pos, i.index) + urls[n];
+        pos = i.index + i.spec.length;
+      });
+      return dataUrl(out + code.slice(pos), path);
+    });
+  });
+  // 只有成功的結果放進快取；同一個檔案被兩處 import 時共用
+  state.cache[path] = job;
+  return job;
+}
+
+/** 注入頁面最前面的腳本：收集錯誤並回報給外層。token 用來辨認是哪一次檢查。 */
+export function checkHarness(token, waitMs) {
+  return '<script>(function(){var T=' + JSON.stringify(token) + ',E=[];' +
+    // 每個錯誤都先回報一次：頁面卡住、等不到最後的回報時，外層至少拿得到已經發生的錯誤
+    'function add(k,m,f,l,c){if(E.length<30){E.push({kind:k,message:String(m).slice(0,600),file:f||"",line:l||0,col:c||0});post(false);}}' +
+    'window.addEventListener("error",function(e){if(e.target&&e.target!==window&&e.target.tagName){' +
+    'var t=e.target,u=t.src||t.href||"";if(t.tagName==="SCRIPT"||t.tagName==="LINK")add("load","載入失敗："+(t.getAttribute("data-ailocal-src")||u));return;}' +
+    'add("error",e.message,e.filename,e.lineno,e.colno);},true);' +
+    'window.addEventListener("unhandledrejection",function(e){var r=e.reason;add("promise",r&&(r.stack||r.message)||r);});' +
+    'var ce=console.error;console.error=function(){add("console",Array.prototype.map.call(arguments,function(a){return a&&a.stack||(typeof a==="object"?JSON.stringify(a):a);}).join(" "));ce.apply(console,arguments);};' +
+    'function post(f){try{parent.postMessage({ailocalCheck:T,final:f,errors:E,title:document.title,text:(document.body&&document.body.innerText||"").trim().slice(0,6000),' +
+    'elements:document.body?document.body.querySelectorAll("*").length:0},"*");}catch(x){}}' +
+    'window.addEventListener("load",function(){setTimeout(function(){post(true);},' + (waitMs || 1500) + ');});})();<\/script>';
+}
+
+function escapeScript(code) {
+  return code.replace(/<\/script/gi, '<\\/script');
+}
+
+/**
+ * 把資料夾裡的一個 HTML 檔做成可以放進沙箱 iframe 的單一文件：樣式與腳本內嵌，模組包成 data: 網址，
+ * 最前面加上收集錯誤的腳本。回傳 Promise<{ html, missing, external }>：
+ * missing 是頁面引用但資料夾裡沒有的檔案，external 是外部網址（照原樣保留，沙箱裡一樣會去下載）。
+ */
+export function buildCheckPage(htmlPath, getText, token, waitMs) {
+  var missing = [];
+  var external = [];
+  return getText(htmlPath).then(function (html) {
+    if (html == null) throw new Error('找不到 ' + htmlPath);
+    var jobs = [];
+    var state = { missing: missing };
+
+    function attr(tag, name) {
+      var m = tag.match(new RegExp('\\s' + name + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s>]+))', 'i'));
+      return m ? (m[1] !== undefined ? m[1] : m[2] !== undefined ? m[2] : m[3]) : null;
+    }
+
+    // <link rel="stylesheet" href="…">
+    html = html.replace(/<link\b[^>]*>/gi, function (tag) {
+      if (!/rel\s*=\s*["']?stylesheet/i.test(tag)) return tag;
+      var href = attr(tag, 'href');
+      var path = resolveRel(htmlPath, href);
+      if (path == null) { if (href) external.push(href); return tag; }
+      var mark = '\u0000CSS' + jobs.length + '\u0000';
+      jobs.push(getText(path).then(function (css) {
+        if (css == null) { missing.push(path); return [mark, '<!-- 找不到 ' + path + ' -->']; }
+        return [mark, '<style data-ailocal-src="' + path + '">\n' + css.replace(/<\/style/gi, '<\\/style') + '\n</style>'];
+      }));
+      return mark;
+    });
+
+    // <script src="…"></script>
+    html = html.replace(/<script\b([^>]*)>\s*<\/script>/gi, function (tag, attrs) {
+      var src = attr(' ' + attrs, 'src');
+      if (src == null) return tag;
+      var path = resolveRel(htmlPath, src);
+      if (path == null) { external.push(src); return tag; }
+      var isModule = /type\s*=\s*["']?module/i.test(attrs);
+      var rest = attrs.replace(/\ssrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, '');
+      var mark = '\u0000JS' + jobs.length + '\u0000';
+      if (isModule) {
+        jobs.push(bundleModule(path, getText, state).then(function (url) {
+          return [mark, '<script' + rest + ' data-ailocal-src="' + path + '" src="' + url + '"><\/script>'];
+        }));
+      } else {
+        jobs.push(getText(path).then(function (code) {
+          if (code == null) { missing.push(path); return [mark, '<script>console.error(' + JSON.stringify('找不到檔案 ' + path) + ')<\/script>']; }
+          return [mark, '<script' + rest + ' data-ailocal-src="' + path + '">' + escapeScript(code) + '\n//# sourceURL=' + path + '\n<\/script>'];
+        }));
+      }
+      return mark;
+    });
+
+    return Promise.all(jobs).then(function (pairs) {
+      pairs.forEach(function (p) { html = html.split(p[0]).join(p[1]); });
+      var harness = checkHarness(token, waitMs);
+      // 收集錯誤的腳本要在頁面自己的腳本之前執行
+      if (/<head\b[^>]*>/i.test(html)) html = html.replace(/<head\b[^>]*>/i, function (h) { return h + harness; });
+      else if (/<html\b[^>]*>/i.test(html)) html = html.replace(/<html\b[^>]*>/i, function (h) { return h + harness; });
+      else html = harness + html;
+      return { html: html, missing: missing, external: external };
+    });
+  });
+}
+
+/** 錯誤訊息裡的 data: 網址（包起來的模組）換回原本的檔案路徑，模型才看得懂。 */
+export function cleanCheckMessage(message) {
+  return String(message).replace(/data:text\/javascript[^'"\s]*?sourceURL%3D([^'"\s]+)/g, function (all, path) {
+    try { return decodeURIComponent(path); } catch (e) { return path; }
+  }).replace(/data:text\/javascript[^'"\s]{40,}/g, '（模組）');
+}
+
+/**
+ * 使用者指定的通過條件：用逗號或換行分隔；每一項是頁面上必須出現的文字，前面加 ! 表示不可以出現。
+ * 回傳沒有滿足的條件說明（都滿足時是空陣列）。
+ */
+export function unmetExpectations(pageText, spec) {
+  pageText = String(pageText || '');
+  return String(spec || '').split(/[,，\n]/).map(function (s) { return s.trim(); }).filter(Boolean).map(function (item) {
+    if (item.charAt(0) === '!' || item.charAt(0) === '！') {
+      var bad = item.slice(1).trim();
+      return bad && pageText.indexOf(bad) >= 0 ? '頁面上不應該出現「' + bad + '」，但是出現了' : '';
+    }
+    return pageText.indexOf(item) < 0 ? '頁面上應該出現「' + item + '」，但是沒有' : '';
+  }).filter(Boolean);
+}
+
+/** 把檢查結果寫成給模型看的文字。results: [{ page, errors, missing, timedOut, empty, unmet, text }]。沒有問題時回傳空字串。 */
+export function checkProblems(results) {
+  var lines = [];
+  results.forEach(function (r) {
+    var own = [];
+    (r.missing || []).forEach(function (p) { own.push('引用了資料夾裡不存在的檔案：' + p); });
+    if (r.timedOut) own.push('頁面在時限內沒有載入完成（可能有無窮迴圈，或腳本一開始就出錯）');
+    (r.errors || []).forEach(function (e) {
+      var where = e.file && !/^(about:|data:)/.test(e.file) ? '（' + e.file + (e.line ? ' 第 ' + e.line + ' 行' : '') + '）' : (e.line ? '（第 ' + e.line + ' 行）' : '');
+      var kind = e.kind === 'promise' ? '未處理的 Promise 錯誤：' : e.kind === 'console' ? 'console.error：' : e.kind === 'load' ? '' : '執行錯誤：';
+      own.push(kind + cleanCheckMessage(e.message) + where);
+    });
+    (r.unmet || []).forEach(function (u) {
+      own.push('不符合指定的條件：' + u + (r.text !== undefined ? '（目前頁面顯示的文字：「' + String(r.text).slice(0, 200) + '」）' : ''));
+    });
+    if (!own.length && r.empty) own.push('頁面載入後是空白的（body 裡沒有任何內容）');
+    if (own.length) {
+      lines.push('開啟 ' + r.page + '：');
+      own.forEach(function (t, i) { lines.push((i + 1) + '. ' + t); });
+    }
+  });
+  return lines.join('\n');
 }

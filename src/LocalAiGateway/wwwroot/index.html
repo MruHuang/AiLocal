@@ -71,6 +71,12 @@
           <input type="file" id="fileInput" multiple hidden>
           <button type="button" class="btn" id="btnFolder" title="選一個資料夾，勾選要給 AI 看的程式檔">📁 附加資料夾</button>
           <input type="file" id="dirInput" webkitdirectory multiple hidden>
+          <label class="auto-toggle" id="autoWrap" hidden title="AI 回答後自動把檔案寫回資料夾、開啟網頁檢查有沒有錯誤，有錯就請 AI 修正，直到通過或達到上限">
+            <input type="checkbox" id="chkAuto"> 🤖 自主模式
+          </label>
+          <input type="text" id="txtExpect" class="auto-expect" hidden aria-label="自主模式的通過條件"
+            placeholder="通過條件（選填）：頁面上要出現的文字，用逗號分隔；!文字 表示不可以出現"
+            title="自主模式檢查時，頁面上必須出現（或不可以出現）這些文字才算通過。只看頁面剛載入後顯示的文字。">
           <span class="spacer"></span>
           <button type="button" class="btn danger" id="btnStop" hidden>■ 停止</button>
           <button type="submit" class="btn primary" id="btnSend">送出</button>

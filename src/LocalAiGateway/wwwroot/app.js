@@ -4,9 +4,12 @@ import {
   tokensPerSecond, markNav
 } from './common.js';
 import {
-  codeFiles, chatFiles, mergeFiles, makeZip, estimateMessages, fitHistory, replyReserve, writableFiles
+  codeFiles, chatFiles, mergeFiles, makeZip, estimateMessages, fitHistory, replyReserve, writableFiles, checkProblems,
+  unmetExpectations
 } from './chat-core.js';
-import { pickFolder, chooseFolderFiles, writeBack, canWriteBack } from './folder.js';
+import {
+  pickFolder, chooseFolderFiles, writeBack, canWriteBack, writeFilesDirect, findCheckPages, runPageCheck
+} from './folder.js';
 
 var STORE_CHATS = 'ailocal.chats';
 
@@ -21,6 +24,7 @@ var PRESETS = {
 var MAX_IMAGE_SIDE = 1600;
 // 伺服器預設的上下文（start-ollama.cmd 的 OLLAMA_CONTEXT_LENGTH）；模型載入後改用 /api/ps 回報的實際數字
 var DEFAULT_CONTEXT = 16384;
+var MAX_AUTO_ROUNDS = 5;   // 自主模式最多自動請模型修正幾輪
 var CONTINUE_TEXT = '請從剛才中斷的地方接著寫完，不要重複已經寫過的內容；如果中斷在程式碼裡，先用一句話說明接續的是哪個檔案，再用程式碼區塊接著輸出。';
 
 // 聯網搜尋：模型透過工具呼叫要求伺服器搜尋或讀取網頁，最多來回幾輪後強制作答
@@ -133,13 +137,14 @@ function createState() {
     models: [],
     catalog: { models: [] },
     contexts: {},
-    folder: null   // 最近一次附加的資料夾；有 handle（Chrome／Edge 在 localhost 或 https）時可以寫回
+    folder: null,   // 最近一次附加的資料夾；有 handle（Chrome／Edge 在 localhost 或 https）時可以寫回
+    auto: { on: false, round: 0, sending: false }   // 自主模式：寫回 → 檢查 → 有錯就請模型修
   };
 }
 
 function getEls() {
   var ids = ['sidebar', 'btnNewChat', 'chatList', 'statusText', 'btnSettings', 'btnToggleSidebar', 'selModel',
-    'selPreset', 'chkThink', 'thinkWrap', 'loadedInfo', 'messages', 'composer', 'attachments', 'txtInput', 'fileInput', 'btnFolder', 'dirInput',
+    'selPreset', 'chkThink', 'thinkWrap', 'loadedInfo', 'messages', 'composer', 'attachments', 'txtInput', 'fileInput', 'btnFolder', 'dirInput', 'autoWrap', 'chkAuto', 'txtExpect',
     'btnStop', 'btnSend', 'dlgSettings', 'settingsForm', 'setServer', 'setKey', 'setTemp', 'setCustomPrompt',
     'btnCancelSettings', 'powerBox', 'powerState', 'btnPower', 'btnUnload', 'chkWeb'];
   var els = {};
@@ -303,6 +308,14 @@ function createMetaEl(msg, state, els) {
       meta.appendChild(metaButton('💾 寫回「' + folder.name + '」（' + back.length + ' 個檔案）',
         '把這則回答的檔案寫進你剛才附加的資料夾（會先讓你確認）\n' + back.map(function (f) { return f.name; }).join('\n'),
         function () { writeBack(folder, back).catch(function (err) { alert(err.message); }); }));
+    }
+
+    if (msg.check) {
+      var check = document.createElement('div');
+      check.className = 'auto-check ' + (msg.check.ok ? 'ok' : 'fail');
+      check.setAttribute('role', 'status');
+      check.textContent = msg.check.text;
+      meta.appendChild(check);
     }
 
     if (msg.truncated) {
@@ -509,6 +522,70 @@ function powerAction(state, els, action, busyText) {
     });
 }
 
+/**
+ * 自主模式的一步：把這則回答的檔案寫回資料夾，開啟頁面檢查；有問題就把錯誤交給模型修正（最多 MAX_AUTO_ROUNDS 輪）。
+ * 只檢查得了「不用伺服器的靜態網頁」：需要建置、執行或連到伺服器的檢查要靠 AiLocalSync。
+ */
+function autoStep(state, els, chat, reply) {
+  var folder = state.folder;
+  if (!folder || !folder.handle) return;
+  function report(ok, text) {
+    reply.check = { ok: ok, text: text };
+    persistChats(state);
+    renderMessages(state, els);
+  }
+  if (reply.truncated) { report(false, '🤖 回答被截斷，自主模式先停下來；按「▶ 繼續」讓模型寫完。'); return; }
+  var index = chat.messages.indexOf(reply);
+  var files = writableFiles(chatFiles(chat.messages, answerOf)[index] || []);
+  if (!files.length) {
+    if (state.auto.round) report(false, '🤖 這則回答沒有檔名明確的完整檔案，沒有東西可以寫回，自主模式先停下來。');
+    return;
+  }
+  var round = state.auto.round + 1;
+  els.statusText.textContent = '🤖 自主模式：寫回並檢查中…';
+  writeFilesDirect(folder, files).then(function (w) {
+    var wrote = '已寫回 ' + w.written.length + ' 個檔案' + (w.written.length ? '（' + w.written.join('、') + '）' : '（內容和資料夾裡的相同）') +
+      (w.backup ? '，原本的內容備份在 ' + w.backup : '');
+    return findCheckPages(folder, files.map(function (f) { return f.name; })).then(function (pages) {
+      if (!pages.length) {
+        report(true, '🤖 ' + wrote + '。資料夾裡沒有可以直接開啟的網頁（index.html），這類專案的建置與執行檢查要靠 AiLocalSync。');
+        return;
+      }
+      return pages.reduce(function (p, page) {
+        return p.then(function (results) { return runPageCheck(folder, page).then(function (r) { return results.concat([r]); }); });
+      }, Promise.resolve([])).then(function (results) {
+        // 通過條件只看第一個頁面（index.html 或這次改的頁面）
+        var expect = els.txtExpect.value.trim();
+        if (expect && results.length && !results[0].timedOut) results[0].unmet = unmetExpectations(results[0].text, expect);
+        var shown = results.length ? String(results[0].text || '').replace(/\s+/g, ' ').slice(0, 120) : '';
+        var problems = checkProblems(results);
+        var external = results.reduce(function (a, r) { return a.concat(r.external || []); }, []);
+        if (!problems) {
+          report(true, '🤖 ✔ 自主檢查通過（第 ' + round + ' 輪）：' + wrote + '；開啟 ' + pages.join('、') + ' 沒有錯誤' +
+            (expect ? '，也符合通過條件' : '') + '。\n頁面顯示的文字：「' + shown + '」' +
+            '\n只確認了頁面剛載入時的狀態' + (expect ? '' : '（沒有指定通過條件，所以只看有沒有錯誤訊息）') + '，按鈕點了之後的行為沒有測。');
+          return;
+        }
+        if (round > MAX_AUTO_ROUNDS) {
+          report(false, '🤖 已自動修正 ' + MAX_AUTO_ROUNDS + ' 輪仍有問題，先停下來：' + wrote + '\n' + problems);
+          return;
+        }
+        report(false, '🤖 第 ' + round + ' 輪檢查發現問題，已請模型修正：\n' + problems);
+        state.auto.round = round;
+        state.auto.sending = true;
+        els.txtInput.value = '【自動檢查】我已經把你給的檔案存到資料夾並用瀏覽器開啟，發現以下問題：\n\n' + problems +
+          (external.length ? '\n\n（頁面另外引用了外部網址：' + external.slice(0, 5).join('、') + '）' : '') +
+          '\n\n請找出原因並修正，然後貼出修改後的完整檔案（每個檔案前面用一行寫出檔名，沒有改的檔案不用貼）。';
+        els.btnSend.click();
+      });
+    });
+  }).catch(function (err) {
+    report(false, '🤖 自主模式停止：' + err.message);
+  }).then(function () {
+    if (!state.controller) els.statusText.textContent = '已連線，共 ' + state.models.length + ' 個模型';
+  });
+}
+
 function sendMessage(state, els, refresh) {
   var text = els.txtInput.value.trim();
   if (!text && !state.attachments.length) return;
@@ -519,6 +596,10 @@ function sendMessage(state, els, refresh) {
     alert('「' + model.name + '」看不懂圖片，請改選有 🖼 標示的模型，或移除圖片附件');
     return;
   }
+
+  // 使用者自己送出的訊息重新計算自主模式的輪數；自主模式自己送的修正要求不重算
+  if (state.auto.sending) state.auto.sending = false;
+  else state.auto.round = 0;
 
   var chat = currentChat(state);
   if (!chat) {
@@ -591,6 +672,7 @@ function sendMessage(state, els, refresh) {
     paint(true);
     replyEl.appendChild(createMetaEl(reply, state, els));
     refreshLoaded(state, els);
+    if (state.auto.on && !note && currentChat(state) === chat) autoStep(state, els, chat, reply);
   }
 
   var canThink = !model || !model.capabilities || hasCap(model, 'thinking');
@@ -886,6 +968,7 @@ function bindEvents(state, els) {
       return chooseFolderFiles(folder, budget).then(function (files) {
         if (!files.length) return;
         state.folder = folder;
+        els.autoWrap.hidden = !folder.handle;
         files.forEach(function (f) { state.attachments.push(f); });
         renderAttachments(state, els);
         // 已經顯示的回答補上「寫回」按鈕
@@ -893,6 +976,17 @@ function bindEvents(state, els) {
         els.txtInput.focus();
       });
     }).catch(function (err) { alert('無法讀取資料夾：' + err.message); });
+  });
+
+  els.chkAuto.addEventListener('change', function () {
+    if (els.chkAuto.checked && !confirm('開啟自主模式後，AI 回答裡的檔案會「不經確認」直接寫進「' + state.folder.name +
+      '」（覆寫前會把原本的內容備份到 .ailocal-backup），接著自動開啟網頁檢查；有錯誤就自動請 AI 修正，最多 ' + MAX_AUTO_ROUNDS +
+      ' 輪。\n\n建議這個資料夾有版本控制（git）。要開啟嗎？')) {
+      els.chkAuto.checked = false;
+    }
+    state.auto.on = els.chkAuto.checked;
+    state.auto.round = 0;
+    els.txtExpect.hidden = !state.auto.on;
   });
 
   els.fileInput.addEventListener('change', function () {

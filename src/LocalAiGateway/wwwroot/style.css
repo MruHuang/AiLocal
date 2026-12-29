@@ -155,6 +155,11 @@ details.web-steps .err { color: var(--danger); }
   flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
   color: var(--danger); font-size: 13px;
 }
+.auto-expect { flex: 1 1 220px; min-width: 0; font-size: 13px; }
+.auto-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; cursor: pointer; }
+.msg .meta .auto-check { flex-basis: 100%; white-space: pre-wrap; font-size: 13px; overflow-wrap: anywhere; }
+.msg .meta .auto-check.ok { color: var(--ok, #1a7f37); }
+.msg .meta .auto-check.fail { color: var(--danger); }
 dialog.folder-dialog { width: min(720px, calc(100% - 32px)); }
 dialog.folder-dialog h2 { font-size: 17px; margin: 0 0 8px; overflow-wrap: anywhere; }
 dialog.folder-dialog .note { font-size: 13px; color: var(--muted); margin: 0 0 8px; }

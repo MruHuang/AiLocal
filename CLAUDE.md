@@ -84,6 +84,13 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 - 測試方法：headless Edge 裡把 `window.showDirectoryPicker` 換成回傳 OPFS（`navigator.storage.getDirectory()`）的資料夾，就能不經過選擇視窗實測讀寫。
 - 第三種做法（使用者下載程式開放資料夾，其他電腦也能寫回）另外開發中，見 `docs/` 與 ROADMAP 階段 2 的 AiLocalSync。
 
+**對話頁：自主模式**（2026-12-29，使用者要求「能自主開發並檢查」；`app.js` 的 `autoStep`、`folder.js`、`chat-core.js`）
+
+- 附加資料夾且拿得到控制代碼（伺服器本機的 Chrome／Edge）後出現「🤖 自主模式」。開啟後每則回答結束：不經確認把檔案寫回（覆寫前備份到資料夾裡的 `.ailocal-backup/<時間>/`）→ 開啟 `index.html` 與這次改的 HTML 檢查 → 有問題就把錯誤清單自動送給模型修，最多 `MAX_AUTO_ROUNDS`（5）輪。
+- 檢查方式：`buildCheckPage` 把頁面做成單一文件（樣式、腳本內嵌，ES 模組連同 import 包成 `data:` 網址並加 `sourceURL`），放進 `sandbox="allow-scripts"` 的隱藏 iframe（沒有 allow-same-origin，實測讀不到本站的 localStorage 與 parent），最前面注入的腳本收集 `error`、`unhandledrejection`、`console.error`、載入失敗，用 `postMessage` 回報。
+- 「通過條件」欄位（`unmetExpectations`）：頁面上必須出現、或加 `!` 不可以出現的文字。**一定要提醒使用者填**：2026-12-29 實測，沒有條件時 qwen3.5:9b 把壞掉的 `app.js` 整個換成一個無關的 export，頁面不再報錯就被判定通過，功能其實沒了；填了 `!--` 之後同一題兩個錯誤都修對。
+- 限制：只看頁面剛載入後的狀態（不會點按鈕）；頁面用 `fetch` 讀本地檔案、模組互相 import、圖片等資源不支援；腳本有無窮迴圈可能讓整個分頁卡住。建置、執行程式、連到開發伺服器的檢查要靠 AiLocalSync 的檢查功能（見 `docs/SYNC.md`）。
+
 **服務開關（遊戲模式）**
 
 - `GET /gateway/power`；`POST /gateway/power/{pause|resume|unload}`（只限 localhost）。網頁上的開關一律打目前開啟的網址，不用設定裡的伺服器位址。

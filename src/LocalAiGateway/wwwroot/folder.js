@@ -3,7 +3,7 @@
 // 寫回：只有 Chrome／Edge 在 https 或 localhost 才有的 File System Access API（showDirectoryPicker）；
 //       有這個功能時讀取也改用它，之後同一個資料夾可以直接把 AI 改好的檔案寫回去。
 import {
-  isIgnoredDir, folderSkipReason, tokensForSize, folderTreeText, langForPath, writableFiles
+  isIgnoredDir, folderSkipReason, tokensForSize, folderTreeText, langForPath, writableFiles, buildCheckPage
 } from './chat-core.js';
 import { formatBytes } from './common.js';
 
@@ -246,6 +246,97 @@ function fileHandleAt(root, path, create) {
   return parts.reduce(function (p, part) {
     return p.then(function (dir) { return dir.getDirectoryHandle(part, { create: create }); });
   }, Promise.resolve(root)).then(function (dir) { return dir.getFileHandle(name, { create: create }); });
+}
+
+/** 讀資料夾裡的一個文字檔；不存在時回傳 null。 */
+export function readFolderText(folder, path) {
+  return fileHandleAt(folder.handle, path, false).then(function (fh) { return fh.getFile(); }).then(function (f) { return f.text(); },
+    function () { return null; });
+}
+
+var BACKUP_DIR = '.ailocal-backup';
+
+/**
+ * 自主模式用：不逐次詢問，直接把檔案寫回資料夾。覆寫前把原本的內容存到 .ailocal-backup/<時間>/ 底下。
+ * 回傳 Promise<{ written: [檔名], backup: 備份資料夾或空字串 }>。
+ */
+export function writeFilesDirect(folder, files) {
+  files = writableFiles(files);
+  var d = new Date();
+  function two(n) { return (n < 10 ? '0' : '') + n; }
+  var stamp = d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + '-' + two(d.getHours()) + two(d.getMinutes()) + two(d.getSeconds());
+  var backup = '';
+  var written = [];
+  var permission = folder.handle.requestPermission ? folder.handle.requestPermission({ mode: 'readwrite' }) : Promise.resolve('granted');
+  return permission.then(function (state) {
+    if (state !== 'granted') throw new Error('沒有取得寫入「' + folder.name + '」的權限');
+    return files.reduce(function (p, f) {
+      return p.then(function () { return readFolderText(folder, f.name); }).then(function (old) {
+        if (old == null || old === f.code) return old;
+        backup = BACKUP_DIR + '/' + stamp;
+        return fileHandleAt(folder.handle, backup + '/' + f.name, true).then(function (fh) { return fh.createWritable(); })
+          .then(function (w) { return w.write(old).then(function () { return w.close(); }); }).then(function () { return old; });
+      }).then(function (old) {
+        if (old === f.code) return;   // 內容沒變就不寫
+        return fileHandleAt(folder.handle, f.name, true).then(function (fh) { return fh.createWritable(); })
+          .then(function (w) { return w.write(f.code).then(function () { return w.close(); }); })
+          .then(function () { written.push(f.name); });
+      });
+    }, Promise.resolve());
+  }).then(function () { return { written: written, backup: backup }; });
+}
+
+/** 要開啟檢查的頁面：資料夾根目錄的 index.html，加上這次寫回的 HTML 檔（最多三個）。 */
+export function findCheckPages(folder, writtenNames) {
+  var pages = writtenNames.filter(function (n) { return /\.html?$/i.test(n) && n.indexOf(BACKUP_DIR) !== 0; });
+  return readFolderText(folder, 'index.html').then(function (text) {
+    if (text != null && pages.indexOf('index.html') < 0) pages.unshift('index.html');
+    return pages.slice(0, 3);
+  });
+}
+
+/**
+ * 在沙箱 iframe 裡開啟資料夾中的一個 HTML 頁面，收集執行錯誤。
+ * 沙箱沒有 allow-same-origin：頁面的腳本碰不到這個網站的資料（API Key、對話紀錄）。
+ * 回傳 Promise<{ page, errors, missing, external, timedOut, empty }>。
+ */
+export function runPageCheck(folder, page, timeoutMs) {
+  var token = 'chk' + Date.now() + Math.random().toString(36).slice(2);
+  return buildCheckPage(page, function (p) { return readFolderText(folder, p); }, token, 1500).then(function (built) {
+    return new Promise(function (resolve) {
+      var frame = document.createElement('iframe');
+      frame.setAttribute('sandbox', 'allow-scripts');
+      frame.setAttribute('aria-hidden', 'true');
+      frame.tabIndex = -1;
+      frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:1024px;height:768px;border:0;';
+      var latest = null;
+      var timer = setTimeout(function () { finish(true); }, timeoutMs || 10000);
+      function onMessage(e) {
+        if (e.source !== frame.contentWindow || !e.data || e.data.ailocalCheck !== token) return;
+        latest = e.data;
+        if (e.data.final) finish(false);
+      }
+      function finish(timedOut) {
+        clearTimeout(timer);
+        window.removeEventListener('message', onMessage);
+        frame.remove();
+        resolve({
+          page: page,
+          errors: latest ? latest.errors : [],
+          missing: built.missing,
+          external: built.external,
+          timedOut: timedOut,
+          text: latest ? latest.text : '',
+          empty: !timedOut && !!latest && !latest.elements && !latest.text
+        });
+      }
+      window.addEventListener('message', onMessage);
+      frame.srcdoc = built.html;
+      document.body.appendChild(frame);
+    });
+  }, function (err) {
+    return { page: page, errors: [{ kind: 'error', message: err.message }], missing: [], external: [], timedOut: false, empty: false };
+  });
 }
 
 /**

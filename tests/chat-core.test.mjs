@@ -2,7 +2,8 @@
 import { inflateRawSync } from 'node:zlib';
 import {
   extractCodeBlocks, codeFiles, mergeFiles, inferNames, chatFiles, folderSkipReason, isIgnoredDir,
-  langForPath, tokensForSize, folderTreeText, writableFiles, safePath, crc32, makeZip, estimateTokens, estimateMessages, fitHistory, replyReserve
+  langForPath, tokensForSize, folderTreeText, writableFiles, resolveRel, moduleImports, bundleModule,
+  buildCheckPage, checkHarness, checkProblems, cleanCheckMessage, unmetExpectations, safePath, crc32, makeZip, estimateTokens, estimateMessages, fitHistory, replyReserve
 } from '../src/LocalAiGateway/wwwroot/chat-core.js';
 
 let failed = 0;
@@ -154,6 +155,59 @@ ok(tokensForSize(3600) > 1000 && tokensForSize(3600) < 1100, '依大小估 token
 eq(folderTreeText(['b.cs', 'a/z.cs', 'a/b.cs']), 'a/b.cs\na/z.cs\nb.cs', '結構排序');
 ok(folderTreeText(['1', '2', '3'], 2).includes('另外還有 1 個'), '結構上限');
 eq(writableFiles([{ name: 'a.cs', named: true }, { name: 'code-1.cs', named: false }, { name: 'b.cs', named: true, partial: true }, { name: '../x.cs', named: true }]).map(f => f.name), ['a.cs'], '只寫回有檔名且完整的檔案');
+
+// ---------- 自主模式：頁面檢查 ----------
+eq([resolveRel('index.html', 'js/app.js'), resolveRel('pages/a.html', '../js/app.js'), resolveRel('js/app.js', './util.js'), resolveRel('a/b/c.js', '/root.js')],
+  ['js/app.js', 'js/app.js', 'js/util.js', 'root.js'], '相對路徑');
+eq([resolveRel('index.html', 'https://cdn.example/x.js'), resolveRel('index.html', '//cdn/x.js'), resolveRel('index.html', '../out.js'), resolveRel('index.html', 'data:text/plain,x'), resolveRel('index.html', '')],
+  [null, null, null, null, null], '外部與跳出資料夾');
+eq(resolveRel('index.html', 'app.js?v=2#x'), 'app.js', '去掉查詢字串');
+eq(moduleImports("import a from './a.js';\nimport { b, c } from \"./b.js\";\nimport './side.js';\nexport * from './d.js';\nexport { e } from './e.js';\nconst m = await import('./lazy.js');\nimport x from 'pkg';").map(i => i.spec),
+  ['./a.js', './b.js', './side.js', './d.js', './e.js', './lazy.js', 'pkg'], '模組的 import');
+
+const files = {
+  'index.html': '<!DOCTYPE html><html><head><title>T</title><link rel="stylesheet" href="css/s.css"><link rel="icon" href="x.ico"></head><body><h1>嗨</h1><script src="js/classic.js"></script><script type="module" src="js/app.js"></script><script src="https://cdn.example/lib.js"></script><script>inline();</script></body></html>',
+  'css/s.css': 'h1 { color: red }',
+  'js/classic.js': 'var x = "</script>";',
+  'js/app.js': "import { helper } from './lib/util.js';\nimport './missing.js';\nhelper();",
+  'js/lib/util.js': 'export function helper() { return 42; }'
+};
+const getText = p => Promise.resolve(p in files ? files[p] : null);
+const page = await buildCheckPage('index.html', getText, 'tok1', 500);
+ok(page.html.indexOf('<head><script>(function(){var T="tok1"') >= 0, '收集錯誤的腳本在 head 最前面');
+ok(page.html.includes('<style data-ailocal-src="css/s.css">') && page.html.includes('h1 { color: red }'), '樣式內嵌');
+ok(page.html.includes('var x = "<\\/script>";') && page.html.includes('//# sourceURL=js/classic.js'), '傳統腳本內嵌並跳脫結束標籤');
+ok(/<script type="module" data-ailocal-src="js\/app\.js" src="data:text\/javascript/.test(page.html), '模組換成 data: 網址');
+ok(page.html.includes('<script src="https://cdn.example/lib.js"></script>') && page.html.includes('<script>inline();</script>'), '外部與行內腳本保留');
+ok(page.html.includes('<link rel="icon" href="x.ico">'), '不是樣式表的 link 不動');
+eq([page.missing, page.external], [['js/missing.js'], ['https://cdn.example/lib.js']], '缺少的檔案與外部網址');
+// 包好的模組真的能執行，而且 import 會連到相依的模組
+const st = { missing: [] };
+const url = await bundleModule('m/main.js', p => Promise.resolve({ 'm/main.js': "import { v } from './dep.js';\nimport { w } from '../other.js';\nexport default v + w;", 'm/dep.js': 'export const v = 40;', 'other.js': 'export const w = 2;' }[p] ?? null), st);
+eq((await import(url)).default, 42, '包成 data: 的模組可以執行');
+let cyc = '';
+try { await bundleModule('a.js', p => Promise.resolve({ 'a.js': "import './b.js';", 'b.js': "import './a.js';" }[p]), { missing: [] }); } catch (e) { cyc = e.message; }
+ok(cyc.includes('互相 import'), '循環 import 有明確訊息');
+let nf = '';
+try { await buildCheckPage('nope.html', getText, 't'); } catch (e) { nf = e.message; }
+eq(nf, '找不到 nope.html', '找不到頁面');
+ok((await buildCheckPage('frag.html', p => Promise.resolve('<p>片段</p>'), 't2')).html.startsWith('<script>(function(){var T="t2"'), '沒有 head 的片段');
+ok(checkHarness('a"b', 100).includes('var T="a\\"b"'), 'token 有跳脫');
+
+eq(checkProblems([{ page: 'index.html', errors: [], missing: [] }]), '', '沒有問題');
+eq(checkProblems([{ page: 'index.html', missing: ['js/x.js'], errors: [
+  { kind: 'error', message: 'Uncaught ReferenceError: foo is not defined', file: 'js/app.js', line: 3 },
+  { kind: 'promise', message: 'boom' }, { kind: 'console', message: 'bad' }, { kind: 'load', message: '載入失敗：a.js' },
+  { kind: 'error', message: 'Uncaught SyntaxError: x', file: 'about:srcdoc', line: 12 }] }]),
+  '開啟 index.html：\n1. 引用了資料夾裡不存在的檔案：js/x.js\n2. 執行錯誤：Uncaught ReferenceError: foo is not defined（js/app.js 第 3 行）\n3. 未處理的 Promise 錯誤：boom\n4. console.error：bad\n5. 載入失敗：a.js\n6. 執行錯誤：Uncaught SyntaxError: x（第 12 行）', '問題清單');
+ok(checkProblems([{ page: 'a.html', errors: [], timedOut: true }]).includes('沒有載入完成'), '逾時');
+eq(cleanCheckMessage("The requested module 'data:text/javascript;charset=utf-8,export%20function%20f()%7B%7D%0A%2F%2F%23%20sourceURL%3Djs%2Ftime.js' does not provide an export named 'x'"),
+  "The requested module 'js/time.js' does not provide an export named 'x'", '錯誤訊息裡的 data: 網址換回檔名');
+eq(unmetExpectations('現在時間 10:30:00', '現在時間, !--'), [], '條件都符合');
+eq(unmetExpectations('--', '現在時間，!--\n! undefined'), ['頁面上應該出現「現在時間」，但是沒有', '頁面上不應該出現「--」，但是出現了'], '沒有符合的條件');
+eq(unmetExpectations('abc', ''), [], '沒有條件');
+ok(checkProblems([{ page: 'i.html', errors: [], unmet: ['頁面上不應該出現「--」，但是出現了'], text: '--' }]).includes('不符合指定的條件：頁面上不應該出現「--」，但是出現了（目前頁面顯示的文字：「--」）'), '條件不符會列入問題');
+ok(checkProblems([{ page: 'a.html', errors: [], empty: true }]).includes('空白'), '空白頁');
 
 console.log(failed ? failed + ' FAILED' : 'ALL PASSED');
 process.exit(failed ? 1 : 0);
