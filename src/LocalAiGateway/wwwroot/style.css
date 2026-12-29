@@ -59,6 +59,37 @@ body {
 .app-nav a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .app-nav a, .app-nav .brand { white-space: nowrap; }
 .app-nav .nav-install { margin-left: auto; flex: none; white-space: nowrap; }
+/* 運作狀態：導覽列的指示與展開的面板（common.js 的 setupActivity） */
+.app-nav .nav-activity { margin-left: auto; flex: none; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+.app-nav .nav-activity:not([hidden]) + .nav-install { margin-left: 4px; }
+.nav-activity .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+.nav-activity.idle .dot { background: #2da44e; }
+.nav-activity.busy .dot { background: #d29922; }
+.nav-activity.conflict .dot { background: var(--danger); }
+.nav-activity.conflict { border-color: var(--danger); }
+.activity-panel {
+  position: fixed; top: 46px; right: 8px; z-index: 30; width: min(380px, calc(100vw - 16px)); max-height: calc(100vh - 60px); overflow: auto;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; font-size: 13px; line-height: 1.6;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .18);
+}
+.activity-panel h2 { font-size: 15px; margin: 0 0 6px; }
+.activity-panel .note { color: var(--muted); font-size: 12px; }
+.activity-panel .activity-head { font-weight: 600; margin-top: 10px; }
+.activity-panel .activity-row { overflow-wrap: anywhere; }
+.activity-panel .activity-row.mine { color: var(--accent); }
+.activity-panel .activity-warn { border-left: 3px solid #d29922; padding: 4px 10px; margin: 4px 0; background: var(--user-bg); border-radius: 0 6px 6px 0; }
+.activity-bar { height: 6px; border-radius: 3px; background: var(--user-bg); overflow: hidden; margin: 4px 0; }
+.activity-bar span { display: block; height: 100%; background: var(--accent); }
+.activity-hint {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; padding: 6px 10px; margin-bottom: 6px;
+  border-left: 3px solid #d29922; background: var(--user-bg); border-radius: 0 6px 6px 0;
+}
+.activity-hint.conflict { border-left-color: var(--danger); }
+@media (max-width: 720px) {
+  .nav-activity .label, .nav-activity .count { display: none; }
+  .app-nav .nav-activity { padding: 6px 8px; }
+}
+
 dialog.install-app h2 { font-size: 17px; margin: 0 0 8px; }
 dialog.install-app p { margin: 0 0 8px; }
 dialog.install-app ol { margin: 0 0 8px; padding-left: 22px; line-height: 1.8; }

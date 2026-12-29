@@ -1,5 +1,7 @@
 // AiLocal 網頁共用模組：設定、API 呼叫、Markdown、模型清單、串流對話。
 // 以 ES module 載入，不建立任何全域變數。
+import { activityAdvice } from './chat-core.js';
+
 
 var STORE_SETTINGS = 'ailocal.settings';
 
@@ -396,6 +398,161 @@ export function markNav() {
     if (a.getAttribute('href') === page) a.setAttribute('aria-current', 'page');
   });
   setupInstall();
+  setupActivity();
+}
+
+// ---------- 運作狀態：顯示卡、已載入的模型、誰正在使用（/gateway/activity） ----------
+
+var ACTIVITY_INTERVAL = 5000;
+var activity = { data: null, listeners: [], timer: null, button: null, panel: null, failures: 0 };
+
+/** 每次拿到新的運作狀態就呼叫 fn(data)；已經有資料時立刻呼叫一次。 */
+export function onActivity(fn) {
+  activity.listeners.push(fn);
+  if (activity.data) fn(activity.data);
+}
+
+export function latestActivity() { return activity.data; }
+
+var KIND_LABELS = { chat: '對話', generate: '補完', embed: '向量' };
+
+function gpuText(gpu) {
+  return 'GPU ' + gpu.utilization + '% · ' + (gpu.memoryUsedMB / 1024).toFixed(1) + '/' + (gpu.memoryTotalMB / 1024).toFixed(0) + ' GB';
+}
+
+function line(parent, className, text) {
+  var el = document.createElement('div');
+  if (className) el.className = className;
+  el.textContent = text;
+  parent.appendChild(el);
+  return el;
+}
+
+function renderActivity(data) {
+  var btn = activity.button;
+  var advice = activityAdvice(data);
+  var busy = (data.active || []).filter(function (a) { return a.kind !== 'embed'; });
+  var level = data.paused ? 'paused' : advice.level;
+  btn.hidden = false;
+  btn.className = 'btn small nav-activity ' + level;
+  var summary = data.paused ? '已暫停' : (data.gpu ? gpuText(data.gpu) : (data.loaded || []).length + ' 個模型已載入');
+  var state = data.paused ? 'AI 暫停中' : level === 'conflict' ? '多個模型同時運作，可能變慢'
+    : busy.length ? busy.length + ' 個請求進行中' : '閒置';
+  btn.querySelector('.label').textContent = summary;
+  btn.querySelector('.count').textContent = busy.length ? ' · ' + busy.length + ' 人使用中' : '';
+  btn.setAttribute('aria-label', '運作狀態：' + state + '。' + summary);
+  btn.title = '運作狀態：' + state + '（按一下看詳細）';
+  if (!activity.panel.hidden) renderActivityPanel(data, advice);
+}
+
+function renderActivityPanel(data, advice) {
+  var panel = activity.panel;
+  panel.textContent = '';
+  var h = document.createElement('h2');
+  h.textContent = '運作狀態';
+  panel.appendChild(h);
+  if (data.paused) { line(panel, 'note', 'AI 目前暫停中（遊戲模式），要在伺服器本機重新啟動。'); return; }
+  if (advice.text) line(panel, 'activity-warn', '⚠ ' + advice.text);
+  if (advice.spill.length) {
+    line(panel, 'activity-warn', '⚠ ' + advice.spill.join('、') +
+      ' 沒有整個放進顯示卡，其餘部分用 CPU 運算，速度會慢很多。等其他模型用完卸載後會恢復。');
+  }
+
+  if (data.gpu) {
+    line(panel, 'activity-head', '顯示卡');
+    line(panel, '', data.gpu.name);
+    var used = Math.round(100 * data.gpu.memoryUsedMB / Math.max(1, data.gpu.memoryTotalMB));
+    line(panel, 'note', '使用率 ' + data.gpu.utilization + '%　記憶體 ' + (data.gpu.memoryUsedMB / 1024).toFixed(1) + ' / ' +
+      (data.gpu.memoryTotalMB / 1024).toFixed(1) + ' GB（' + used + '%）　' + data.gpu.temperature + '°C');
+    var bar = document.createElement('div');
+    bar.className = 'activity-bar';
+    bar.setAttribute('role', 'img');
+    bar.setAttribute('aria-label', '顯示卡記憶體已使用 ' + used + '%');
+    var fill = document.createElement('span');
+    fill.style.width = Math.min(100, used) + '%';
+    bar.appendChild(fill);
+    panel.appendChild(bar);
+  }
+
+  line(panel, 'activity-head', '正在使用');
+  var active = data.active || [];
+  if (!active.length) line(panel, 'note', '目前沒有人在使用。');
+  active.forEach(function (a) {
+    line(panel, a.mine ? 'activity-row mine' : 'activity-row',
+      (a.mine ? '你' : '其他使用者') + '：' + (a.model || '（未知模型）') + '　' + (KIND_LABELS[a.kind] || a.kind) + '　' + a.seconds + ' 秒');
+  });
+
+  line(panel, 'activity-head', '已載入的模型');
+  var loaded = data.loaded || [];
+  if (!loaded.length) line(panel, 'note', '目前沒有模型載入（第一次使用要等幾秒載入）。');
+  loaded.forEach(function (m) {
+    line(panel, 'activity-row', m.name + '　' + m.sizeGB.toFixed(1) + ' GB　' +
+      (m.gpuPercent >= 100 ? '全部在顯示卡' : '只有 ' + m.gpuPercent + '% 在顯示卡'));
+  });
+  line(panel, 'note', '每 5 秒更新。只統計經過這台伺服器的請求；模型閒置 30 分鐘後會自動卸載。');
+}
+
+function pollActivity() {
+  if (document.hidden) return;
+  fetchJson(loadSettings(), '/gateway/activity').then(function (data) {
+    activity.failures = 0;
+    activity.data = data;
+    renderActivity(data);
+    activity.listeners.forEach(function (fn) { fn(data); });
+  }).catch(function (err) {
+    // 舊版閘道沒有這個端點：不顯示，也不再問。沒有 Key 或暫時連不上：先藏起來，之後再試
+    activity.button.hidden = true;
+    activity.panel.hidden = true;
+    if (err.status === 404 || ++activity.failures > 20) clearInterval(activity.timer);
+  });
+}
+
+function setupActivity() {
+  var nav = document.querySelector('.app-nav');
+  if (!nav || activity.button) return;
+  var btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'btn small nav-activity';
+  btn.hidden = true;
+  btn.setAttribute('aria-expanded', 'false');
+  btn.setAttribute('aria-controls', 'activityPanel');
+  var dot = document.createElement('span');
+  dot.className = 'dot';
+  dot.setAttribute('aria-hidden', 'true');
+  var label = document.createElement('span');
+  label.className = 'label';
+  var count = document.createElement('span');
+  count.className = 'count';
+  btn.appendChild(dot);
+  btn.appendChild(label);
+  btn.appendChild(count);
+  var panel = document.createElement('div');
+  panel.id = 'activityPanel';
+  panel.className = 'activity-panel';
+  panel.hidden = true;
+  function close() { panel.hidden = true; btn.setAttribute('aria-expanded', 'false'); }
+  btn.addEventListener('click', function () {
+    if (!panel.hidden) { close(); return; }
+    panel.hidden = false;
+    btn.setAttribute('aria-expanded', 'true');
+    if (activity.data) renderActivityPanel(activity.data, activityAdvice(activity.data));
+  });
+  document.addEventListener('click', function (e) {
+    if (!panel.hidden && !panel.contains(e.target) && !btn.contains(e.target)) close();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !panel.hidden) { close(); btn.focus(); }
+  });
+  // 放在「安裝 App」按鈕前面；沒有那個按鈕（已經以 App 開啟）時靠右
+  var install = nav.querySelector('.nav-install');
+  if (install) { install.classList.add('after-activity'); nav.insertBefore(btn, install); }
+  else nav.appendChild(btn);
+  document.body.appendChild(panel);
+  activity.button = btn;
+  activity.panel = panel;
+  pollActivity();
+  activity.timer = setInterval(pollActivity, ACTIVITY_INTERVAL);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) pollActivity(); });
 }
 
 // ---------- App 模式：安裝到主畫面或桌面，之後以獨立視窗開啟（設定在 manifest.webmanifest） ----------

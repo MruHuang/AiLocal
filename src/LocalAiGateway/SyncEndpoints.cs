@@ -194,7 +194,7 @@ public sealed record SyncCaller(string Owner, bool SeesAll)
     public static bool HasInvalidKey(HttpRequest req, GatewayOptions options) =>
         (req.Headers.Authorization.Count > 0 || req.Headers.ContainsKey("x-api-key")) && KeyIndex(req, options) < 0;
 
-    private static int KeyIndex(HttpRequest req, GatewayOptions options)
+    public static int KeyIndex(HttpRequest req, GatewayOptions options)
     {
         var auth = req.Headers.Authorization.ToString();
         var key = auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? auth[7..].Trim() : req.Headers["x-api-key"].ToString().Trim();

@@ -26,6 +26,8 @@ builder.Services.AddSingleton<AuthGuard>();
 builder.Services.AddSingleton<PowerControl>();
 builder.Services.AddSingleton<WebTools>();
 builder.Services.AddSingleton<SyncHub>(); // 資料夾連線（tools/AiLocalSync）
+builder.Services.AddSingleton<ActivityTracker>(); // 誰正在用哪個模型（/gateway/activity）
+builder.Services.AddSingleton<GpuMonitor>();
 // 聯網搜尋專用：只允許連到公開網路位址，避免被拿來存取區網或本機服務（SSRF）
 builder.Services.AddHttpClient("web", c =>
 {
@@ -208,6 +210,7 @@ app.MapCatalogEndpoints();
 app.MapTravelEndpoints();
 app.MapStatsEndpoints();
 app.MapSyncEndpoints();
+app.MapActivityEndpoints();
 
 // 反向代理到 Ollama：/v1/*（OpenAI 相容）與 /api/*（Ollama 原生）
 app.Map("/v1/{**rest}", Proxy);
@@ -217,6 +220,13 @@ app.Run();
 
 static async Task Proxy(HttpContext ctx, IHttpClientFactory factory)
 {
+    // 會讓模型運算的請求記進 ActivityTracker，結束（或用戶端中斷）時自動移除
+    using var activity = ActivityTracker.KindOf(ctx.Request) is { } kind
+        ? ctx.RequestServices.GetRequiredService<ActivityTracker>().Begin(
+            ActivityTracker.OwnerOf(ctx, ctx.RequestServices.GetRequiredService<GatewayOptions>()),
+            await ActivityTracker.PeekModelAsync(ctx.Request, ctx.RequestAborted), kind)
+        : null;
+
     var client = factory.CreateClient("ollama");
     var target = ctx.Request.Path.Value!.TrimStart('/') + ctx.Request.QueryString;
     using var req = new HttpRequestMessage(new HttpMethod(ctx.Request.Method), target);

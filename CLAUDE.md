@@ -38,6 +38,7 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 | `scripts/new-project.ps1` | 專案開發模式的專案產生器；`AGENTS.md` 與 `project-dev.agent.md` 的提示詞在這個檔案裡 |
 | `src/LocalAiGateway/SyncEndpoints.cs` | 資料夾連線：`/gateway/sync/*`，把網頁的讀寫請求轉給使用者電腦上的 AiLocalSync（WebSocket）；裝置依 API Key 隔離 |
 | `tools/AiLocalSync`、`tests/AiLocalSync.Tests` | 在使用者電腦執行的工具（開放指定資料夾給網頁讀寫）與它的測試；路徑檢查在 `PathGuard.cs`，檢查功能在 `CheckService.cs`（`CommandRunner.cs` 執行指令、`HttpChecker.cs` 對網址發請求、`PageChecker.cs` 用 headless Edge／Chrome 開頁面）。說明見 `docs/SYNC.md` |
+| `ActivityEndpoints.cs` | 運作狀態 `GET /gateway/activity`：`ActivityTracker` 記下經過閘道的模型請求（`Proxy` 與 `OllamaApi.ChatAsync`），`GpuMonitor` 用 nvidia-smi 讀顯示卡（快取 2 秒），加上 Ollama `/api/ps` 的已載入模型 |
 | `wwwroot/sync.html`、`sync.js`、`scripts/publish-sync-tool.ps1` | 「🔗 連接我的電腦」頁（對話頁側欄）。使用者要求「最簡單的操作」（2026-12-29）：填 Key → 網頁先向伺服器確認 Key → 下載已經帶好設定的 `AiLocalSync.exe` → 按兩下 → 把資料夾拖進視窗。做法是網頁把 `#AILOCALSYNC-SETUP#＜base64 JSON＞#END#`（伺服器位址、Key）接在執行檔後面，程式不加參數執行時走 `Guided.cs` 的引導流程：讀出設定（Key 改存 DPAPI）、問資料夾、把不含 Key 的副本裝到 `%LOCALAPPDATA%\AiLocalSync` 並建立桌面捷徑。執行檔是內含 .NET 執行階段的單一檔案（約 35 MB，使用者不用裝任何東西；沒有簽章，SmartScreen 會警告）。PowerShell 指令的做法收在頁面的「進階」。下載檔 `wwwroot\downloads\AiLocalSync.exe`（加 `AiLocalSync.json`：版本、大小、SHA256）不在 repo 裡，由 `publish-sync-tool.ps1` 建置；`install.ps1`、`update-gateway.ps1` 會呼叫它，`update-server.ps1 -WebOnly` 在下載檔不存在或工具原始碼比較新時也會重建。工具的 CLI 有改要同步更新這一頁 |
 | `wwwroot/sync-folder.js` | 對話頁連到 AiLocalSync：列出裝置開放的資料夾、讀寫檔案、執行檢查（`/gateway/sync/*`） |
 | `docs/ROADMAP.md` | 接下來的功能規劃與順序（階段 0～5、專案開發模式）、伺服器硬體與模型分工 |
@@ -97,6 +98,14 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 - 2026-12-29 晚上安裝後在 :8686 全功能實測通過（頁面、API、對話、聯網搜尋、統計、旅遊剪輯 NVENC、服務開關、兩種自主模式、免 UAC 更新 8 秒完成）。下載頁的指令用 PowerShell 5.1 照著跑過（下載、setup、add、run、裝置出現在清單）；`--allow-run` 的確認不接受管線輸入，一定要在終端機輸入 yes 或加 `--yes`。
 - 引導流程的測試方式：`AILOCALSYNC_GUIDED=1` 讓導向的輸入也走引導流程，`AILOCALSYNC_INSTALL_DIR`、`AILOCALSYNC_DESKTOP_DIR`、`AILOCALSYNC_CONFIG` 把安裝位置、捷徑與設定檔改到暫存資料夾（不設的話會動到真正的桌面）。2026-12-29 實測：PATH 裡沒有 dotnet 也能執行；輸入提早結束時要報錯結束（原本會無窮迴圈重問，紀錄檔幾秒內長到 2 GB）。真的用滑鼠按兩下、SmartScreen 的畫面沒辦法自動測。
 - 限制：只看頁面剛載入後的狀態（不會點按鈕）；頁面用 `fetch` 讀本地檔案、模組互相 import、圖片等資源不支援；腳本有無窮迴圈可能讓整個分頁卡住。建置、執行程式、連到開發伺服器的檢查要靠 AiLocalSync 的檢查功能（見 `docs/SYNC.md`）。
+
+**運作狀態**（2026-12-29，起因：兩個使用者同時用不同模型，顯示卡放不下，兩邊都跑不動而看不出原因）
+
+- 每個頁面導覽列右邊的指示（`common.js` 的 `setupActivity`，每 5 秒問一次 `/gateway/activity`，分頁在背景時不問）：GPU 使用率、記憶體、幾個人使用中；綠＝閒置、黃＝有人在用、紅＝不同模型同時運作或模型沒有整個放進顯示卡。按一下展開面板：顯示卡、正在使用（你／其他使用者、模型、秒數）、已載入的模型。
+- 對話頁輸入框上方的提醒（`app.js` 的 `renderActivityHint`）：別人正在用不同的模型時警告並提供「改用 X」按鈕；用同一個模型時說明要排隊。判斷在 `chat-core.js` 的 `activityAdvice`（有單元測試），向量模型不算。
+- 「是不是同一個人」用「第幾把 Key＋來源位址」判斷，只存在記憶體；回應只有 `mine` 真假值，不透露 Key 或位址。模型名稱從請求內容前 16 KB 找 `"model"` 欄位（不解析整份 JSON，對話可能帶圖片）。
+- 只是提醒，沒有強制排隊：Ollama 的 `OLLAMA_MAX_LOADED_MODELS=3`，放不下時它會自己把模型卸載或分到 CPU。要更強硬（例如閘道擋下不同模型的請求）是另一個決定，還沒做。
+- 只看得到經過閘道的請求；直接打 `127.0.0.1:11434` 的不會出現在「正在使用」，但已載入的模型與 GPU 數字還是準的。
 
 **服務開關（遊戲模式）**
 

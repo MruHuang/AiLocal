@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 namespace LocalAiGateway;
 
 /// <summary>閘道內部呼叫 Ollama（模型清單、旅遊剪輯的影像分析與腳本）。</summary>
-public sealed class OllamaApi(IHttpClientFactory factory)
+public sealed class OllamaApi(IHttpClientFactory factory, ActivityTracker activity)
 {
     // 以「名稱@digest」快取模型能力，模型更新後 digest 會變，自動重新查詢
     private readonly ConcurrentDictionary<string, string[]> _capabilities = new();
@@ -67,6 +67,7 @@ public sealed class OllamaApi(IHttpClientFactory factory)
         double temperature, int numCtx, TimeSpan timeout, CancellationToken ct)
     {
         var client = factory.CreateClient("ollama");
+        using var busy = activity.Begin("server", model, "chat"); // 旅遊剪輯、統計報告：伺服器自己發出的請求
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(timeout);
 

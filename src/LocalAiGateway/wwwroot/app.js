@@ -1,11 +1,11 @@
 import {
   loadJson, saveJson, loadSettings, saveSettings, apiUrl, apiHeaders, fetchJson, escapeHtml, renderMarkdown, splitThink,
   enhanceCode, copyText, loadCatalog, loadModelInfo, hasCap, isChatModel, pickModel, modelLabel, streamChat,
-  tokensPerSecond, markNav
+  tokensPerSecond, markNav, onActivity, latestActivity
 } from './common.js';
 import {
   codeFiles, chatFiles, mergeFiles, makeZip, estimateMessages, fitHistory, replyReserve, writableFiles, checkProblems,
-  unmetExpectations, planSyncChecks, syncCheckProblems, syncCheckSummary
+  unmetExpectations, planSyncChecks, syncCheckProblems, syncCheckSummary, activityAdvice
 } from './chat-core.js';
 import {
   pickFolder, chooseFolderFiles, writeBack, canWriteBack, canWrite, writeFilesDirect, findCheckPages, runPageCheck
@@ -145,7 +145,7 @@ function createState() {
 
 function getEls() {
   var ids = ['sidebar', 'btnNewChat', 'chatList', 'statusText', 'btnSettings', 'btnToggleSidebar', 'selModel',
-    'selPreset', 'chkThink', 'thinkWrap', 'loadedInfo', 'messages', 'composer', 'attachments', 'txtInput', 'fileInput', 'btnFolder', 'dirInput', 'autoWrap', 'chkAuto', 'txtExpect', 'txtCheckUrl',
+    'selPreset', 'chkThink', 'thinkWrap', 'loadedInfo', 'messages', 'composer', 'activityHint', 'attachments', 'txtInput', 'fileInput', 'btnFolder', 'dirInput', 'autoWrap', 'chkAuto', 'txtExpect', 'txtCheckUrl',
     'btnStop', 'btnSend', 'dlgSettings', 'settingsForm', 'setServer', 'setKey', 'setTemp', 'setCustomPrompt',
     'btnCancelSettings', 'powerBox', 'powerState', 'btnPower', 'btnUnload', 'chkWeb'];
   var els = {};
@@ -454,6 +454,34 @@ function refreshLoaded(state, els) {
       els.loadedInfo.textContent = info.length ? '已載入：' + info.join('、') : '目前無模型載入';
     })
     .catch(function () { /* 狀態列失敗不影響使用 */ });
+}
+
+/**
+ * 別人正在用模型時，在輸入框上方提醒：用的是不同模型（會互搶顯示卡）就建議改用同一個，同一個模型則說明要排隊。
+ * 起因是兩個人同時用不同模型，兩邊都跑不動而看不出原因（2026-12-29）。
+ */
+function renderActivityHint(els, data) {
+  var box = els.activityHint;
+  var model = els.selModel.value;
+  var advice = data && model ? activityAdvice(data, model) : null;
+  var show = advice && !data.paused && advice.text && advice.others.length;
+  box.hidden = !show;
+  box.textContent = '';
+  if (!show) return;
+  box.className = 'activity-hint ' + advice.level;
+  box.appendChild(document.createTextNode((advice.level === 'conflict' ? '⚠ ' : '⏳ ') + advice.text));
+  var canSwitch = advice.suggest && Array.prototype.some.call(els.selModel.options, function (o) { return o.value === advice.suggest; });
+  if (canSwitch && els.btnStop.hidden) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn small';
+    btn.textContent = '改用 ' + advice.suggest;
+    btn.addEventListener('click', function () {
+      els.selModel.value = advice.suggest;
+      els.selModel.dispatchEvent(new Event('change'));
+    });
+    box.appendChild(btn);
+  }
 }
 
 /** 服務開關（遊戲模式）：只有在伺服器本機開啟時才能操作，其他電腦只看得到暫停訊息。 */
@@ -965,6 +993,7 @@ function bindEvents(state, els) {
     state.settings.model = els.selModel.value;
     saveSettings(state.settings);
     updateThinkToggle(state, els);
+    renderActivityHint(els, latestActivity());
   });
   els.chkThink.addEventListener('change', function () {
     state.settings.think = els.chkThink.checked;
@@ -1055,7 +1084,8 @@ function init() {
   els.selPreset.value = (PRESETS[state.settings.preset] || state.settings.preset === 'custom') ? state.settings.preset : 'dotnet';
   if (window.marked) window.marked.setOptions({ gfm: true, breaks: false });
   bindEvents(state, els);
-  loadModels(state, els).then(function () { refreshLoaded(state, els); });
+  loadModels(state, els).then(function () { refreshLoaded(state, els); renderActivityHint(els, latestActivity()); });
+  onActivity(function (data) { renderActivityHint(els, data); });
   // 服務開關只在伺服器本機（localhost）開啟時顯示
   fetch('gateway/info', { headers: apiHeaders(state.settings, false) })
     .then(function (r) { return r.ok ? r.json() : null; })

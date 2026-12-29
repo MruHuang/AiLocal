@@ -5,7 +5,7 @@ import {
   langForPath, tokensForSize, folderTreeText, writableFiles, resolveRel, moduleImports, bundleModule,
   buildCheckPage, checkHarness, checkProblems, cleanCheckMessage, unmetExpectations, planSyncChecks,
   syncCheckProblems, syncCheckSummary, safePath, crc32, makeZip, estimateTokens, estimateMessages, fitHistory, replyReserve,
-  alignToFolder
+  alignToFolder, activityAdvice
 } from '../src/LocalAiGateway/wwwroot/chat-core.js';
 
 let failed = 0;
@@ -249,6 +249,23 @@ eq(syncCheckSummary([{ name: 'dotnet-build', passed: true, durationMs: 2300 }, {
   eq(twice.map(b => b.name), ['a.js', 'b.js', 'a-2.js'], '重複檔名加序號');
   eq(writableFiles(twice).map(f => [f.name, f.code.trim()]), [['b.js', 'b'], ['a.js', '2']], '寫回取最後一份');
   eq(writableFiles(mergeFiles([twice])).map(f => f.name), ['b.js', 'a.js'], '合併後仍記得是同一個檔案');
+}
+
+// activityAdvice：有沒有人同時在用別的模型
+{
+  const A = (model, mine, kind) => ({ model, mine, kind: kind || 'chat', seconds: 3 });
+  eq(activityAdvice({ active: [], loaded: [] }, 'a').level, 'idle', '沒人在用');
+  eq(activityAdvice(null, 'a').level, 'idle', '沒有資料');
+  const same = activityAdvice({ active: [A('a', false)] }, 'a');
+  eq([same.level, same.suggest, /排隊/.test(same.text)], ['busy', '', true], '別人用同一個模型：排隊');
+  const diff = activityAdvice({ active: [A('big', false)] }, 'a');
+  eq([diff.level, diff.suggest, /big/.test(diff.text)], ['conflict', 'big', true], '別人用不同模型：衝突並建議');
+  eq(activityAdvice({ active: [A('emb', false, 'embed')] }, 'a').level, 'idle', '向量模型不算');
+  eq(activityAdvice({ active: [A('a', true)] }, 'a').level, 'busy', '只有自己在用');
+  eq(activityAdvice({ active: [A('a', true), A('b', false)] }).level, 'conflict', '沒指定模型時兩個模型同時運作也算衝突');
+  eq(activityAdvice({ active: [A('a', true)], loaded: [{ name: 'a', sizeGB: 22, gpuPercent: 40 }] }, 'a').level, 'conflict', '模型沒有整個放進顯示卡');
+  eq(activityAdvice({ active: [], loaded: [{ name: 'a', sizeGB: 22, gpuPercent: 40 }] }, 'a').level, 'idle', '沒人在用時不提醒');
+  ok(/暫停/.test(activityAdvice({ paused: true, active: [] }).text), '暫停');
 }
 
 console.log(failed ? failed + ' FAILED' : 'ALL PASSED');

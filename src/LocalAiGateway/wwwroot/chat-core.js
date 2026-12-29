@@ -463,6 +463,48 @@ export function alignToFolder(files, knownPaths) {
   });
 }
 
+// ---------- 運作狀態：有沒有人同時在用別的模型 ----------
+
+/**
+ * 依 /gateway/activity 的資料判斷目前的狀況。model 是這個使用者選的模型（可以不給）。
+ * 回傳 { level, others, mine, spill, text, suggest }：
+ *   level   idle（沒人在用）、busy（有人在用，不衝突）、conflict（不同模型同時運作，或模型放不進顯示卡）
+ *   others  其他人正在用的模型（不含向量模型：它很小，不會搶資源）
+ *   spill   沒有整個放進顯示卡的已載入模型
+ *   text    給使用者看的一句話（沒有要提醒的事就是空字串）
+ *   suggest 建議改用的模型（別人正在用、而且和你選的不同時）
+ */
+export function activityAdvice(data, model) {
+  data = data || {};
+  var active = (data.active || []).filter(function (a) { return a.kind !== 'embed'; });
+  function names(list) {
+    var seen = [];
+    list.forEach(function (a) { if (a.model && seen.indexOf(a.model) < 0) seen.push(a.model); });
+    return seen;
+  }
+  var others = names(active.filter(function (a) { return !a.mine; }));
+  var mine = names(active.filter(function (a) { return a.mine; }));
+  var all = names(active);
+  var spill = (data.loaded || []).filter(function (m) { return m.sizeGB > 0 && m.gpuPercent < 100; })
+    .map(function (m) { return m.name; });
+  var different = model ? others.filter(function (n) { return n !== model; }) : [];
+  var result = { level: 'idle', others: others, mine: mine, spill: spill, text: '', suggest: '' };
+  if (data.paused) { result.text = 'AI 目前暫停中（遊戲模式）。'; return result; }
+  if (active.length) result.level = 'busy';
+  if (all.length > 1 || different.length) result.level = 'conflict';
+  if (different.length) {
+    result.suggest = different[0];
+    result.text = '另一位使用者正在使用 ' + different.join('、') + '。你選的是 ' + model +
+      '，兩個模型同時運作會互搶顯示卡，兩邊都會變得很慢。建議改用同一個模型，或等對方結束。';
+  } else if (model && others.indexOf(model) >= 0) {
+    result.text = '另一位使用者也正在使用這個模型，回答會排隊，可能要多等一下。';
+  } else if (all.length > 1) {
+    result.text = '目前同時有 ' + all.length + ' 個模型在運作（' + all.join('、') + '），顯示卡放不下時都會變慢。';
+  }
+  if (spill.length && result.level !== 'idle') result.level = 'conflict';
+  return result;
+}
+
 // ---------- 自主模式：在沙箱裡開啟靜態網頁檢查有沒有錯誤 ----------
 
 /** 把頁面裡的相對路徑換成資料夾內的路徑；外部網址、data:、跳出資料夾的路徑回傳 null。 */
