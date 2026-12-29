@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 在使用者自己的電腦執行：把指定的資料夾開放給 AiLocal 網頁讀寫（主動連到閘道，不需要開放任何連入的埠）。
+       發行成單一執行檔的指令見 docs/SYNC.md -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>AiLocalSync</AssemblyName>
+    <RootNamespace>AiLocalSync</RootNamespace>
+    <Version>0.1.0</Version>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+</Project>
