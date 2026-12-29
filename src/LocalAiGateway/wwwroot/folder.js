@@ -107,6 +107,10 @@ function chooseSource(list) {
         (item.writable ? '可以寫回' : '唯讀') + (item.allowRun ? '，可以自動建置與測試' : ''), item);
     });
     dlg.appendChild(box);
+    var help = el('a', 'note', '怎麼開放其他資料夾：連接我的電腦');
+    help.href = 'sync.html';
+    help.target = '_blank';
+    dlg.appendChild(help);
     var actions = el('div', 'dlg-actions');
     var cancel = el('button', 'btn', '取消');
     cancel.type = 'button';

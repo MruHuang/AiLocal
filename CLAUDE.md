@@ -38,6 +38,7 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 | `scripts/new-project.ps1` | 專案開發模式的專案產生器；`AGENTS.md` 與 `project-dev.agent.md` 的提示詞在這個檔案裡 |
 | `src/LocalAiGateway/SyncEndpoints.cs` | 資料夾連線：`/gateway/sync/*`，把網頁的讀寫請求轉給使用者電腦上的 AiLocalSync（WebSocket）；裝置依 API Key 隔離 |
 | `tools/AiLocalSync`、`tests/AiLocalSync.Tests` | 在使用者電腦執行的工具（開放指定資料夾給網頁讀寫）與它的測試；路徑檢查在 `PathGuard.cs`，檢查功能在 `CheckService.cs`（`CommandRunner.cs` 執行指令、`HttpChecker.cs` 對網址發請求、`PageChecker.cs` 用 headless Edge／Chrome 開頁面）。說明見 `docs/SYNC.md` |
+| `wwwroot/sync.html`、`sync.js`、`scripts/publish-sync-tool.ps1` | 「🔗 連接我的電腦」頁（對話頁側欄）：依填入的位址與資料夾產生下載、設定、開放、連線的 PowerShell 指令，並列出目前連線的裝置。下載檔 `wwwroot\downloads\AiLocalSync.exe`（加 `AiLocalSync.json`：版本、大小、SHA256）不在 repo 裡，由 `publish-sync-tool.ps1` 建置；`install.ps1`、`update-gateway.ps1` 會呼叫它，`update-server.ps1 -WebOnly` 在下載檔不存在或工具原始碼比較新時也會重建。工具的 CLI 有改要同步更新這一頁 |
 | `wwwroot/sync-folder.js` | 對話頁連到 AiLocalSync：列出裝置開放的資料夾、讀寫檔案、執行檢查（`/gateway/sync/*`） |
 | `docs/ROADMAP.md` | 接下來的功能規劃與順序（階段 0～5、專案開發模式）、伺服器硬體與模型分工 |
 
@@ -93,6 +94,7 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 - **接上 AiLocalSync**（2026-12-29，`sync-folder.js`）：「📁 附加資料夾」發現有裝置連線時先問來源（瀏覽器選擇，或某台電腦開放的資料夾）。選 AiLocalSync 的資料夾時，任何電腦、任何瀏覽器都能寫回；自主模式除了沙箱頁面檢查，還會請工具執行 `planSyncChecks` 排出的檢查：開放執行（`--allow-run`）的資料夾跑建置→測試→其他指令，填了「檢查網址」就再對那個網址發請求並用那台電腦的瀏覽器開啟。閘道沒有 `/gateway/sync/*`（舊版回 404）或沒有裝置時，直接走瀏覽器選擇，和以前一樣。
 - 寫回時的檔名整理（都是 qwen3.5:9b 實測遇到的）：模型在檔名前多寫一層不存在的資料夾（把資料夾名稱當子資料夾，`Calc/Program.cs`）時對回已有的檔案（`alignToFolder`）；同一則回答把同一個檔案貼兩次時寫回最後一份，不另存 `檔名-2`（`dupOf`）；請模型修正的訊息會列出這一輪新增與覆寫了哪些檔案，因為模型亂取檔名（`Calc_Program.cs`）多出來的檔案會讓建置一直失敗而它自己不知道。
 - 2026-12-29 在測試閘道實測（真的 qwen3.5:9b、C# 主控台專案）：附加 → 改功能 → 寫回 → `dotnet-build` 通過；建置失敗時錯誤訊息會送回模型。網址檢查測了 200、404、連不上與中止。沒測：`dotnet-test`、`npm-test`、從另一台電腦連線、正式服務（閘道還沒更新）。
+- 2026-12-29 晚上安裝後在 :8686 全功能實測通過（頁面、API、對話、聯網搜尋、統計、旅遊剪輯 NVENC、服務開關、兩種自主模式、免 UAC 更新 8 秒完成）。下載頁的指令用 PowerShell 5.1 照著跑過（下載、setup、add、run、裝置出現在清單）；`--allow-run` 的確認不接受管線輸入，一定要在終端機輸入 yes 或加 `--yes`。
 - 限制：只看頁面剛載入後的狀態（不會點按鈕）；頁面用 `fetch` 讀本地檔案、模組互相 import、圖片等資源不支援；腳本有無窮迴圈可能讓整個分頁卡住。建置、執行程式、連到開發伺服器的檢查要靠 AiLocalSync 的檢查功能（見 `docs/SYNC.md`）。
 
 **服務開關（遊戲模式）**

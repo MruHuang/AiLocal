@@ -389,6 +389,14 @@ if (Test-Path $prebuilt) {
         --self-contained true -p:PublishSingleFile=true -o $GatewayDir
     if ($LASTEXITCODE -ne 0) { throw '閘道建置失敗' }
     Ok "閘道已安裝於 $GatewayDir"
+
+    # AiLocalSync（使用者電腦上執行的小程式）：建置後放到網頁的下載資料夾，失敗不影響其他安裝項目
+    try {
+        & (Join-Path $RepoRoot 'scripts\publish-sync-tool.ps1') -OutDir (Join-Path $GatewayDir 'wwwroot\downloads') -RepoRoot $RepoRoot -Dotnet $dotnet | Out-Null
+        Ok 'AiLocalSync 已放到網頁的下載資料夾（「連接我的電腦」頁面）'
+    } catch {
+        Warn "AiLocalSync 沒有建置成功，網頁暫時無法提供下載：$($_.Exception.Message)"
+    }
 }
 
 # 設定檔：保留既有內容（多組 API Key、AllowedOrigins 等），只補上缺少的項目；第一次安裝才產生 API Key

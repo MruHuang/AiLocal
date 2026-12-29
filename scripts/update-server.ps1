@@ -35,6 +35,21 @@ if ($WebOnly) {
     } else {
         Write-Host '網頁檔案已經是最新的'
     }
+
+    # AiLocalSync 的下載檔：還沒有、或工具的原始碼比它新時重新建置（wwwroot 不需要系統管理員權限）
+    $toolSrc = Join-Path $repoRoot 'tools\AiLocalSync'
+    $toolExe = Join-Path $dst 'downloads\AiLocalSync.exe'
+    if (Test-Path $toolSrc) {
+        $newest = Get-ChildItem $toolSrc -File | Where-Object { $_.Extension -in '.cs', '.csproj' } |
+            Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        if (-not (Test-Path $toolExe) -or ($newest -and $newest.LastWriteTimeUtc -gt (Get-Item $toolExe).LastWriteTimeUtc)) {
+            try {
+                & (Join-Path $PSScriptRoot 'publish-sync-tool.ps1') -OutDir (Split-Path -Parent $toolExe) -RepoRoot $repoRoot -InstallDir $InstallDir
+            } catch {
+                Write-Warning "AiLocalSync 沒有建置成功：$($_.Exception.Message)"
+            }
+        }
+    }
     return
 }
 

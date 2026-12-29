@@ -209,6 +209,10 @@ AiLocalSync remove docs     # 取消開放
 | 503 | `busy` | 同一台裝置同時有太多請求（32 個）；或那個資料夾正在執行另一組檢查 |
 | 504 | `timeout` | 裝置 30 秒內沒有回應（檢查是 16 分鐘） |
 
+## 給使用者的下載頁
+
+閘道的 `sync.html`（對話頁側欄「🔗 連接我的電腦」）提供下載與一步一步的 PowerShell 指令，並列出目前連線的裝置。下載檔由 `scripts/publish-sync-tool.ps1` 建置到閘道的 `wwwroot\downloads`（安裝與更新時自動執行）。
+
 ## 在對話頁使用
 
 閘道更新到有 `/gateway/sync/*` 的版本、而且有裝置連線時，對話頁的「📁 附加資料夾」會先問來源，選「🔗 資料夾名稱（裝置名稱）」就是 AiLocalSync 開放的資料夾：

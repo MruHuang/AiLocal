@@ -336,6 +336,8 @@ progress { width: 100%; height: 10px; }
 .guide a { color: var(--accent); }
 .guide .card label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; margin-bottom: 10px; }
 .guide .card input, .guide .card select { width: 100%; max-width: none; }
+.guide .card label.check { flex-direction: row; align-items: center; gap: 6px; white-space: normal; }
+.guide .card label.check input { width: auto; }
 .guide .note { font-size: 13px; color: var(--muted); }
 .guide .warn { border-left: 3px solid #d29922; padding: 6px 12px; background: var(--panel); border-radius: 0 6px 6px 0; }
 .guide .steps { padding-left: 22px; }

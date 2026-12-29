@@ -52,6 +52,14 @@ try {
     }
     Log '建置完成'
 
+    # AiLocalSync 的下載檔跟著更新；失敗只記錄，不影響閘道更新
+    try {
+        & (Join-Path $RepoRoot 'scripts\publish-sync-tool.ps1') -OutDir (Join-Path $buildDir 'wwwroot\downloads') -RepoRoot $RepoRoot -Dotnet $dotnet | Out-Null
+        Log 'AiLocalSync 下載檔已更新'
+    } catch {
+        Log "AiLocalSync 沒有建置成功（下載檔維持原樣）：$($_.Exception.Message)"
+    }
+
     # 2. 停服務、換檔、啟動。設定檔、暫停旗標與紀錄不在建置結果裡，會原樣保留
     Log '停止服務並更新檔案 …'
     Stop-Service $ServiceName -Force
