@@ -334,7 +334,7 @@ static async Task<int> RunAsync(SyncConfig config)
     foreach (var f in config.Folders.Where(f => f.AllowRun))
         Log($"注意：「{f.Name}」允許執行檢查指令，網頁可以在這個資料夾執行：{string.Join("、", checks.Service.Commands(checks.Folders.First(c => c.Root.Name == f.Name)).Select(c => c.Name).DefaultIfEmpty("（目前沒有可用的檢查）"))}");
     var client = new AgentClient(config, config.GetApiKey(), files, roots, limits, Log, checks.Service, config.Folders.Where(f => f.AllowRun).Select(f => f.Name).ToList(),
-        new MediaService(roots, guard, config.Server, config.GetApiKey(), Log));
+        new MediaService(roots, guard, config.Server, config.GetApiKey(), Log), new AppService(checks.Folders, Log));
 
     using var cts = new CancellationTokenSource();
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };

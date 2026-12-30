@@ -10,7 +10,7 @@ import {
 import {
   pickFolder, chooseFolderFiles, writeBack, canWriteBack, canWrite, writeFilesDirect, findCheckPages, runPageCheck
 } from './folder.js';
-import { syncChecksInfo, syncRunChecks, openSyncFolder } from './sync-folder.js';
+import { syncChecksInfo, syncRunChecks, openSyncFolder, syncStartApp, syncStopApp } from './sync-folder.js';
 import { agentTools, agentPrompt, createAgentSession } from './agent.js';
 import { desktopHello, desktopCall } from './desktop.js';
 
@@ -1081,7 +1081,8 @@ function sendMessage(state, els, refresh) {
       expect: els.txtExpect.value.trim(),
       url: els.txtCheckUrl.value.trim(),
       signal: controller.signal,
-      onStep: function (s) { reply.steps.push(s); schedulePaint(); }
+      onStep: function (s) { if (s) reply.steps.push(s); schedulePaint(); },
+      onApp: function () { updateFolderUi(state, els); }
     });
     var tools = agentTools(canWriteFolder).filter(function (t) { return canWriteFolder || !/^(edit_file|write_file)$/.test(t.function.name); });
     if (state.settings.web) tools = tools.concat(WEB_TOOLS);
@@ -1226,7 +1227,7 @@ function updateFolderUi(state, els) {
   els.folderInfo.textContent = '';
   if (!agent) return;
   var label = document.createElement('span');
-  label.textContent = '📁 ' + f.sync.root + '：AI 可以自己讀取' + (f.sync.writable ? '、修改' : '（唯讀）') + (f.sync.allowRun ? '、建置與測試' : '');
+  label.textContent = '📁 ' + f.sync.root + '：AI 可以自己讀取' + (f.sync.writable ? '、修改' : '（唯讀）') + (f.sync.allowRun ? (f.sync.app ? '、建置、測試與啟動專案' : '、建置與測試') : '');
   label.title = (f.sync.localPath || f.name) + '，共 ' + f.entries.length + ' 個檔案' + (f.truncated ? '（檔案太多，只列出一部分）' : '');
   els.folderInfo.appendChild(label);
   var model = currentModel(state);
@@ -1236,6 +1237,7 @@ function updateFolderUi(state, els) {
     warn.textContent = ' ⚠ 目前的模型不支援工具，請換一個';
     els.folderInfo.appendChild(warn);
   }
+  appControls(state, els, f);
   var close = document.createElement('button');
   close.type = 'button';
   close.className = 'chip-close';
@@ -1249,6 +1251,57 @@ function updateFolderUi(state, els) {
     updateFolderUi(state, els);
   });
   els.folderInfo.appendChild(close);
+}
+
+/**
+ * 有伺服器的專案（server.js、app.py、ASP.NET Core…）：不會寫程式的人也能按一下就啟動、開啟、停止。
+ * 專案在使用者的電腦上執行，網址是那台電腦的 localhost，所以只有在那台電腦上開的頁面（桌面版）點了才開得起來。
+ */
+function appControls(state, els, f) {
+  var app = f.sync.app;
+  if (!app || !f.sync.allowRun || !(app.start || app.running)) return;
+  var box = document.createElement('span');
+  box.className = 'app-controls';
+  function button(text, title, handler) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn small';
+    b.textContent = text;
+    b.title = title;
+    b.addEventListener('click', handler);
+    box.appendChild(b);
+    return b;
+  }
+  var status = document.createElement('span');
+  status.className = 'note';
+  status.setAttribute('role', 'status');
+  if (app.running && app.url) {
+    var link = document.createElement('a');
+    link.className = 'btn small primary';
+    link.href = app.url;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.textContent = '🌐 開啟 ' + app.url.replace(/^https?:\/\//, '');
+    link.title = state.desktop ? '用瀏覽器開啟這個專案' : '專案在「' + f.name + '」那台電腦上執行，要在那台電腦上才開得起來';
+    box.appendChild(link);
+    button('■ 停止', '停止這個專案的伺服器', function () {
+      syncStopApp(f).then(function () { updateFolderUi(state, els); }, function (err) { status.textContent = '停止失敗：' + err.message; });
+    });
+  } else {
+    var start = button('▶ 啟動專案', '在你的電腦上啟動這個專案（' + app.start.command + '）', function () {
+      start.disabled = true;
+      status.textContent = '啟動中…';
+      syncStartApp(f, null, function (text) { status.textContent = text; }).then(function (r) {
+        updateFolderUi(state, els);
+        if (!r.running) alert('專案沒有啟動成功：' + (r.message || '') + (r.output ? '\n\n' + r.output.slice(-1500) : '') + '\n\n可以把這段訊息貼給 AI，請它修正。');
+      }, function (err) {
+        start.disabled = false;
+        status.textContent = '沒有啟動：' + err.message;
+      });
+    });
+  }
+  box.appendChild(status);
+  els.folderInfo.appendChild(box);
 }
 
 /** 有大上下文的 Agent 版本（同名加 -agent）就改用它：讀檔需要比較多空間。 */

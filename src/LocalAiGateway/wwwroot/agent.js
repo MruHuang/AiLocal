@@ -1,10 +1,10 @@
 // 代理模式：模型用工具自己看資料夾、讀檔、改檔、執行檢查（桌面版與 AiLocalSync 開放的資料夾）。
 // 純函式（路徑整理、替換、清單）在 chat-core.js；這裡負責實際讀寫與檢查。
-import { syncRead, syncWrite, syncChecksInfo, syncRunChecks } from './sync-folder.js';
+import { syncRead, syncWrite, syncChecksInfo, syncRunChecks, syncAppInfo, syncStartApp } from './sync-folder.js';
 import { findCheckPages, runPageCheck } from './folder.js';
 import {
   cleanToolPath, resolveToolPath, folderTree, sliceLines, applyEdit, grepLines, folderSkipReason,
-  checkProblems, unmetExpectations, planSyncChecks, syncCheckProblems, syncCheckSummary
+  checkProblems, unmetExpectations, planSyncChecks, syncCheckProblems, syncCheckSummary, stackAdvice
 } from './chat-core.js';
 
 function tool(name, description, properties, required) {
@@ -25,7 +25,7 @@ export function agentTools(canRun) {
     tool('write_file', '建立新檔案，或用完整的新內容覆寫整個檔案（原本的內容會自動備份）。',
       { path: PATH, content: { type: 'string', description: '檔案的完整內容' } }, ['path', 'content'])
   ];
-  if (canRun) tools.push(tool('run_checks', '執行專案的檢查（建置、測試、開啟網頁看有沒有錯誤），回傳結果。改完檔案後呼叫它確認。', {}));
+  if (canRun) tools.push(tool('run_checks', '執行專案的檢查（建置、測試、啟動伺服器、開啟網頁看有沒有錯誤），回傳結果。改完檔案後呼叫它確認。', {}));
   return tools;
 }
 
@@ -39,6 +39,7 @@ export function agentPrompt(folder, canRun, maxTree) {
     (canRun ? '4' : '3') + '. 全部完成後，用繁體中文簡短說明你改了哪些檔案、做了什麼；不用重貼整個檔案。\n' +
     '只是問問題（不需要改檔）時，讀完需要的檔案後直接回答。\n\n' +
     '同樣的工具、同樣的參數不要重複呼叫，結果不會變。\n\n' +
+    (canRun && folder.sync.allowRun && folder.sync.app ? stackAdvice(folder.sync.app) + '\n\n' : '') +
     '專案目前的檔案：\n' + folderTree(folder.entries, '', maxTree || 200);
 }
 
@@ -160,16 +161,55 @@ export function createAgentSession(folder, opts) {
   };
 
   /** 檢查：靜態網頁在沙箱裡開啟；資料夾允許執行時再跑建置、測試、檢查網址。回傳 { ok, ran, text, summary }。 */
+  /** 需要伺服器的專案：啟動（改過程式就重新啟動）後回傳 { url }；失敗時回傳 { problem }。不是這種專案時回傳 null。 */
+  function ensureApp() {
+    var sync = folder.sync;
+    if (!sync.allowRun || !sync.app) return Promise.resolve(null);
+    return syncAppInfo(folder).then(function (app) {
+      if (!app || !app.start) return null;
+      if (app.running && app.url && !session.dirty) return { url: app.url };
+      var s = step('run', '▶ 啟動專案（' + app.start.command + '）');
+      return syncStartApp(folder, opts.signal, function (text) { s.label = '⬇ ' + text; opts.onStep(null); }).then(function (r) {
+        if (opts.onApp) opts.onApp();
+        if (r.running) {
+          s.label = '▶ 已啟動專案：' + r.url;
+          return { url: r.url, note: r.message && r.message !== '已啟動' ? r.message : '' };
+        }
+        s.label = '▶ 啟動專案';
+        s.error = '沒有成功';
+        return { problem: '啟動專案（' + (r.command || app.start.command) + '）沒有成功：' + (r.message || '') + (r.output ? '\n```\n' + r.output + '\n```' : '') };
+      }, function (err) {
+        if (err.name === 'AbortError') throw err;
+        if (opts.onApp) opts.onApp();
+        s.error = '沒有成功';
+        return { problem: '啟動專案沒有成功：' + err.message };
+      });
+    });
+  }
+
   session.check = function () {
-    return findCheckPages(folder, written).then(function (pages) {
+    return ensureApp().then(function (app) {
+      if (app && app.problem) {
+        session.dirty = false;
+        session.checked = true;
+        return { ok: false, ran: true, summary: '啟動專案', text: app.problem };
+      }
+      // 有伺服器的專案：頁面要從伺服器開（沙箱裡的 fetch 連不到 API），所以不做沙箱頁面檢查
+      return (app ? Promise.resolve([]) : findCheckPages(folder, written)).then(function (pages) { return checkWith(pages, app); });
+    });
+  };
+
+  function checkWith(pages, app) {
+    return Promise.resolve(pages).then(function (pages) {
       return pages.reduce(function (p, page) {
         return p.then(function (results) { return runPageCheck(folder, page).then(function (r) { return results.concat([r]); }); });
       }, Promise.resolve([])).then(function (results) {
         if (opts.expect && results.length && !results[0].timedOut) results[0].unmet = unmetExpectations(results[0].text, opts.expect);
         var problems = [checkProblems(results)];
         var did = pages.length ? ['開啟 ' + pages.join('、')] : [];
+        if (app) did.push('啟動專案 ' + app.url);
         return syncChecksInfo(folder).then(function (info) {
-          var plan = planSyncChecks(info, opts.url);
+          var plan = planSyncChecks(info, opts.url || (app && app.url));
           if (!plan.length) return;
           return syncRunChecks(folder, plan, opts.signal).then(function (res) {
             problems.push(syncCheckProblems(res.results, pages.length ? '' : opts.expect));
@@ -184,7 +224,7 @@ export function createAgentSession(folder, opts) {
         });
       });
     });
-  };
+  }
 
   session.call = function (name, args) {
     var h = handlers[name];

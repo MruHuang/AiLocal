@@ -259,8 +259,8 @@ internal sealed class MainForm : Form
     /// <summary>問使用者要給多少權限。回傳是否允許執行建置與測試；取消時是 null。</summary>
     private bool? AskPermission(string path)
     {
-        var both = new TaskDialogCommandLinkButton("允許讀寫，也允許自動建置與測試（建議）",
-            "AI 改完會自己執行建置與測試來確認。這等於讓 AI 寫的程式在這台電腦上執行，請只用在你信任、而且有備份或版本控制的專案。");
+        var both = new TaskDialogCommandLinkButton("允許讀寫，也允許建置、測試與啟動專案（建議）",
+            "AI 改完會自己執行建置與測試來確認，也能把寫好的網站跑起來讓你直接使用（需要時自動下載免安裝的 Node.js）。這等於讓 AI 寫的程式在這台電腦上執行，請只用在你信任、而且有備份或版本控制的專案。");
         var write = new TaskDialogCommandLinkButton("只允許讀寫檔案", "AI 可以讀取與修改檔案，但不會執行任何程式。");
         var cancel = TaskDialogButton.Cancel;
         var page = new TaskDialogPage

@@ -21,6 +21,8 @@ public static partial class SyncEndpoints
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(30);
     // 檢查（建置、測試、開頁面）可能跑好幾分鐘。工具端整個請求最多 15 分鐘，這裡多等一分鐘讓結果送得回來
     private static readonly TimeSpan CheckTimeout = TimeSpan.FromMinutes(16);
+    // 啟動專案：第一次可能要 npm install 或還原 NuGet 套件；下載 Node.js 也算在這裡
+    private static readonly TimeSpan AppTimeout = TimeSpan.FromMinutes(12);
     private const int MaxCheckRequestBytes = 1024 * 1024;
 
     public static void MapSyncEndpoints(this WebApplication app)
@@ -85,6 +87,33 @@ public static partial class SyncEndpoints
         group.MapGet("/devices/{id}/checks", (string id, string? root, HttpContext ctx, SyncHub hub, GatewayOptions options) =>
             Forward(ctx, hub, options, id, new JsonObject { ["op"] = "checks", ["root"] = root }));
 
+        // 啟動專案（工具 0.5.0／桌面版 0.3.0 起）：這台電腦有哪些執行環境、專案怎麼啟動、是不是正在執行
+        group.MapGet("/devices/{id}/app", (string id, string? root, HttpContext ctx, SyncHub hub, GatewayOptions options) =>
+            Forward(ctx, hub, options, id, new JsonObject { ["op"] = "appInfo", ["root"] = root }, TimeSpan.FromSeconds(60)));
+
+        // action：start（啟動或重新啟動，等到開始接受連線）、stop、install-node（下載免安裝版 Node.js）。
+        // 要執行什麼由工具依資料夾內容決定，網頁只能指定動作
+        group.MapPost("/devices/{id}/app", async (string id, HttpContext ctx, SyncHub hub, GatewayOptions options, RequestLog log) =>
+        {
+            if (SyncCaller.From(ctx, options) is null) return Denied();
+            JsonObject? body;
+            try { body = await JsonSerializer.DeserializeAsync<JsonObject>(ctx.Request.Body, cancellationToken: ctx.RequestAborted); }
+            catch (JsonException) { return Error(400, "bad_request", "請求內容不是正確的 JSON"); }
+            var action = body?["action"]?.ToString();
+            var request = action switch
+            {
+                "start" => new JsonObject { ["op"] = "appStart" },
+                "stop" => new JsonObject { ["op"] = "appStop" },
+                "install-node" => new JsonObject { ["op"] = "runtimeInstall", ["name"] = "node" },
+                _ => null
+            };
+            if (request is null) return Error(400, "bad_request", "action 要是 start、stop 或 install-node");
+            request["root"] = body!["root"]?.ToString();
+            var result = await Forward(ctx, hub, options, id, request, AppTimeout);
+            log.Write($"{ctx.Connection.RemoteIpAddress} SYNC-APP device={Printable(id)} {Printable(request["root"]?.ToString())} [{action}] {(result as IStatusCodeHttpResult)?.StatusCode ?? 200}");
+            return result;
+        });
+
         // 執行檢查：指令只能用名稱指定；能跑什麼、能連哪些主機全部由工具端決定，閘道只轉送
         group.MapPost("/devices/{id}/check", async (string id, HttpContext ctx, SyncHub hub, GatewayOptions options, RequestLog log) =>
         {
@@ -139,6 +168,7 @@ public static partial class SyncEndpoints
             "unsupported" => 415,
             "busy" => 503,
             "no_browser" => 501,
+            "missing_runtime" => 424,
             "canceled" => 499,
             _ => 502
         };
@@ -346,7 +376,7 @@ public sealed class SyncDevice
             await SendAsync(request, ct);
             return await tcs.Task.WaitAsync(timeout, ct);
         }
-        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException && request["op"]?.ToString() is "check" or "mediaUpload")
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException && request["op"]?.ToString() is "check" or "mediaUpload" or "appStart" or "runtimeInstall")
         {
             // 網頁中止了請求（或等太久）：通知工具把還在跑的檢查停掉，不要讓指令在使用者電腦上白跑
             try

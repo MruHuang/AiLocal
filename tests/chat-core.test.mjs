@@ -358,5 +358,19 @@ eq(syncCheckSummary([{ name: 'dotnet-build', passed: true, durationMs: 2300 }, {
   eq([core.replyReserve(16384), core.replyReserve(16384, true), core.replyReserve(131072, true), core.replyReserve(4096, true)], [6554, 9830, 24000, 4000], '思考時多留空間');
 }
 
+// ---------- 需要伺服器與資料庫的專案：技術選擇的指引 ----------
+{
+  const { stackAdvice, versionAtLeast } = await import('../src/LocalAiGateway/wwwroot/chat-core.js');
+  ok(versionAtLeast('22.13.0', '22.13.0') && versionAtLeast('24.1', '22.13.0') && !versionAtLeast('22.9.0', '22.13.0') && !versionAtLeast('', '1'), '版本比較');
+  eq(stackAdvice(null), '', '工具沒有回報環境時不加指引');
+  const none = stackAdvice({ canInstallNode: true, runtimes: { node: { available: false }, python: { available: false }, dotnet: { available: false } } });
+  ok(none.indexOf('自動下載免安裝版') > 0 && none.indexOf('node:sqlite') > 0 && none.indexOf('PORT') > 0, '什麼都沒裝：用 Node.js，會自動下載');
+  const py = stackAdvice({ canInstallNode: true, runtimes: { node: { available: false }, python: { available: true, version: '3.12.4' }, dotnet: { available: false } } });
+  ok(py.indexOf('已經有：Python 3.12.4') > 0 && py.indexOf('app.py') > 0 && py.indexOf('指定 Node.js 也可以') > 0, '只有 Python：列出版本，不限制語言');
+  const old = stackAdvice({ canInstallNode: true, runtimes: { node: { available: true, version: '20.11.1' }, python: { available: false }, dotnet: { available: true, version: '8.0.404' } } });
+  ok(old.indexOf('data.json') > 0 && old.indexOf('DatabaseSync') < 0 && old.indexOf('.NET SDK 8.0.404') > 0, '舊版 Node.js 沒有內建 SQLite：改用 JSON 檔');
+  ok(stackAdvice({ canInstallNode: false, runtimes: {} }).indexOf('先請使用者安裝') > 0, '不能自動下載時請使用者安裝');
+}
+
 console.log(failed ? failed + ' FAILED' : 'ALL PASSED');
 process.exit(failed ? 1 : 0);

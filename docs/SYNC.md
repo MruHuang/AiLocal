@@ -116,6 +116,24 @@ AiLocalSync remove docs     # 取消開放
 - `features` 有 `"check"` 才支援檢查（0.2.0 起）；舊版工具是空陣列，對它呼叫檢查會得到 400。`folders[].allowRun` 是使用者有沒有允許在那個資料夾執行指令（工具啟動當下的設定）。
 - 裝置離線就不在清單裡。沒有推播，網頁要更新清單就重新呼叫。
 
+### GET …/app?root=
+
+（工具 0.5.0／桌面版 0.3.0 起）這個資料夾的專案怎麼啟動、是不是正在執行，以及那台電腦有哪些執行環境：
+
+```json
+{ "root": "shop", "allowRun": true, "canInstallNode": true,
+  "runtimes": { "node": { "available": true, "version": "26.15.1", "portable": true }, "python": { "available": false }, "dotnet": { "available": false } },
+  "start": { "runtime": "node", "command": "node server.js" }, "running": true, "port": 27908, "url": "http://localhost:27908" }
+```
+
+### POST …/app
+
+內容 `{ "root": "shop", "action": "start" | "stop" | "install-node" }`。只有開放執行的資料夾可以用；要執行什麼由工具依資料夾內容決定（`package.json` 的 start、`server.js`、`app.py`、ASP.NET Core 專案），網頁不能指定指令。
+
+- `start`：啟動（已經在執行就重新啟動），等到程式開始接受連線才回應：`{ "running": true, "url": "http://localhost:27908", "output": "…" }`；程式一啟動就結束或一直沒有開始聽連接埠時 `running` 是 false，`output` 是它的輸出。連接埠用環境變數 `PORT` 告訴程式，同一個資料夾每次相同。找不到執行環境回 424 `missing_runtime`。
+- `stop`：停止。工具結束時也會一起停止。
+- `install-node`：電腦上沒有 Node.js 時，從 nodejs.org 下載最新的 LTS（比對官方 SHA256），解壓縮到 `%LOCALAPPDATA%\AiLocal\runtimes\node`。不需要系統管理員、不改系統的 PATH。
+
 ### GET …/media?root=&path=
 
 旅遊剪輯「從資料夾匯入」用：列出資料夾（含子資料夾）裡的照片與影片，回 `{ root, path, entries: [{ path, name, size, modified }], truncated }`，最多 2000 個。需要 `features` 有 `"media"`（AiLocalSync 0.4.0、桌面版 0.2.0 起）。檔案本身不經過這個連線：閘道的匯入工作對工具送 `mediaUpload`（`root`、`path`、`target`），工具自己把檔案用 HTTP PUT 串流到設定檔裡那台伺服器的 `target`；`target` 只接受 `/gateway/travel/import/<一次性權杖>`，其他一律拒絕，而且只送照片與影片。

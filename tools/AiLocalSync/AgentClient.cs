@@ -13,7 +13,7 @@ namespace AiLocalSync;
 /// 斷線會自動重連；API Key 被拒絕時直接停止（一直重試會讓閘道把這台電腦的 IP 鎖住）。
 /// </summary>
 public sealed class AgentClient(SyncConfig config, string? apiKey, FileService files, IReadOnlyList<SyncRoot> roots, SyncLimits limits, Action<string> log,
-    CheckService? checks = null, IReadOnlyCollection<string>? runnableFolders = null, MediaService? media = null)
+    CheckService? checks = null, IReadOnlyCollection<string>? runnableFolders = null, MediaService? media = null, AppService? apps = null)
 {
     public const int ProtocolVersion = 1;
 
@@ -93,7 +93,7 @@ public sealed class AgentClient(SyncConfig config, string? apiKey, FileService f
             ["allowRun"] = runnableFolders?.Contains(r.Name, StringComparer.OrdinalIgnoreCase) == true
         }).ToArray()),
         // 這個版本支援的額外操作；舊版閘道會忽略
-        ["features"] = new JsonArray(new[] { checks is null ? null : "check", media is null ? null : "media" }.Where(f => f is not null).Select(f => (JsonNode)f!).ToArray()),
+        ["features"] = new JsonArray(new[] { checks is null ? null : "check", media is null ? null : "media", apps is null ? null : "app" }.Where(f => f is not null).Select(f => (JsonNode)f!).ToArray()),
         ["limits"] = new JsonObject { ["maxFileBytes"] = limits.MaxFileBytes, ["maxListEntries"] = limits.MaxListEntries }
     };
 
@@ -154,7 +154,8 @@ public sealed class AgentClient(SyncConfig config, string? apiKey, FileService f
             }
             var op = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("op", out var opValue) && opValue.ValueKind == JsonValueKind.String ? opValue.GetString() : null;
             var isMedia = media is not null && MediaService.Handles(op);
-            if (isMedia || (checks is not null && CheckService.Handles(op)))
+            var isApp = apps is not null && AppService.Handles(op);
+            if (isMedia || isApp || (checks is not null && CheckService.Handles(op)))
             {
                 // 檢查可能跑好幾分鐘、上傳影片可能更久：不佔用讀寫檔案的名額（同一個資料夾同時只跑一組，由 CheckService 控制）
                 var requestId = root.TryGetProperty("id", out var idValue) && idValue.ValueKind == JsonValueKind.String ? idValue.GetString()! : "";
@@ -164,7 +165,9 @@ public sealed class AgentClient(SyncConfig config, string? apiKey, FileService f
                 {
                     try
                     {
-                        var reply = isMedia ? await media!.DispatchAsync(doc.RootElement, cts.Token) : await checks!.DispatchAsync(doc.RootElement, cts.Token);
+                        var reply = isMedia ? await media!.DispatchAsync(doc.RootElement, cts.Token)
+                            : isApp ? await apps!.DispatchAsync(doc.RootElement, cts.Token)
+                            : await checks!.DispatchAsync(doc.RootElement, cts.Token);
                         await SendAsync(ws, sendLock, reply, ct);
                     }
                     catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException or IOException) { /* 連線已經斷了，結果送不回去 */ }

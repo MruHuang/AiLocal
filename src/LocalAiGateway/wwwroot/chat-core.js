@@ -1054,3 +1054,57 @@ export function compactCut(tokens, budget) {
   var cut = tokens.length - keep;
   return cut >= 2 ? cut : 0;
 }
+
+// ---------- 需要伺服器與資料庫的專案：依使用者電腦上有的環境給模型的指引 ----------
+
+/** 版本字串 a 是否不低於 b（只比前三段數字）。 */
+export function versionAtLeast(a, b) {
+  var x = String(a || '').split('.').map(Number);
+  var y = String(b || '').split('.').map(Number);
+  for (var i = 0; i < 3; i++) {
+    var d = (x[i] || 0) - (y[i] || 0);
+    if (d !== 0) return d > 0;
+  }
+  return true;
+}
+
+/**
+ * app 是工具回報的 { runtimes: { node, python, dotnet: { available, version } }, canInstallNode }。
+ * 目標是完全不會寫程式的人也能用：不要求安裝東西、不用外部套件與資料庫伺服器、資料庫用 SQLite。
+ * 不限制語言——使用者指定就照他的；沒指定時用電腦上已經有的，都沒有就用 Node.js（工具會自動下載免安裝版）。
+ */
+export function stackAdvice(app) {
+  if (!app || !app.runtimes) return '';
+  var r = app.runtimes;
+  function has(n) { return !!(r[n] && r[n].available); }
+  var have = [];
+  if (has('node')) have.push('Node.js ' + r.node.version);
+  if (has('python')) have.push('Python ' + r.python.version);
+  if (has('dotnet')) have.push('.NET SDK ' + r.dotnet.version);
+  var lines = ['需要伺服器、或要把資料存起來的專案（記帳、訂單、留言板、會員資料這類網站）照下面的方式做：'];
+  if (have.length) {
+    lines.push('- 這台電腦已經有：' + have.join('、') + '。使用者指定了語言就照他的；沒指定時用已經有的環境（Node.js 優先，其次 Python、.NET）。');
+    if (!has('node') && app.canInstallNode) lines.push('- 使用者指定 Node.js 也可以：啟動時會自動下載免安裝版。');
+  } else if (app.canInstallNode) {
+    lines.push('- 這台電腦還沒有 Node.js、Python 或 .NET。使用者沒指定語言時用 Node.js：啟動時會自動下載免安裝版，使用者不用安裝任何東西。使用者指定 Python 或 .NET 時照他的，並提醒他要先安裝。');
+  } else {
+    lines.push('- 這台電腦還沒有 Node.js、Python 或 .NET：先請使用者安裝其中一個（建議 Node.js）。');
+  }
+  lines.push('- 不要用需要另外安裝的套件與資料庫伺服器（不要 express、flask、MySQL、MongoDB 這些），只用語言內建的功能；不要請使用者打任何指令。');
+  lines.push('- 資料庫用 SQLite，資料檔 data.db 放在專案資料夾，啟動時用 CREATE TABLE IF NOT EXISTS 建好資料表。');
+  if (has('node') && !versionAtLeast(r.node.version, '22.13.0')) {
+    lines.push('- Node.js：這台的版本（' + r.node.version + '）沒有內建 SQLite。伺服器寫在 server.js，用內建的 node:http；資料改存在 data.json（用 fs 讀寫整個檔案）。');
+  } else {
+    lines.push('- Node.js：伺服器寫在 server.js（CommonJS，用 require），用內建的 node:http 與 node:sqlite。node:sqlite 的用法：' +
+      "const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync('data.db'); db.exec('CREATE TABLE IF NOT EXISTS …'); " +
+      "db.prepare('INSERT INTO t (a, b) VALUES (?, ?)').run(a, b); db.prepare('SELECT * FROM t').all(); db.prepare('SELECT * FROM t WHERE id = ?').get(id);。" +
+      '不要寫 package.json。');
+  }
+  lines.push('- Python：伺服器寫在 app.py，用內建的 http.server 與 sqlite3，不要用 pip 安裝的套件。');
+  lines.push('- .NET：ASP.NET Core minimal API，資料庫用 Microsoft.Data.Sqlite 套件。');
+  lines.push('- 伺服器要聽環境變數 PORT 指定的連接埠（沒有設定時用 3000）。網頁（index.html、CSS、JS）放在 public 資料夾，由同一個伺服器提供；網頁用相對路徑呼叫 API，例如 fetch(\'/api/items\')。');
+  lines.push('- 網頁上顯示使用者輸入的文字時用 textContent，不要直接接進 innerHTML。');
+  lines.push('- 寫完呼叫 run_checks：它會啟動（改過程式時是重新啟動）伺服器並開啟網頁檢查，有錯誤訊息就照著修。');
+  lines.push('- 完成後告訴使用者：按輸入框下方的「🌐 開啟」就能使用；下次要用時按「▶ 啟動專案」。');
+  return lines.join('\n');
+}

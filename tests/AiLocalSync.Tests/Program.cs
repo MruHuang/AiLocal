@@ -616,6 +616,63 @@ Console.WriteLine("照片與影片的列出與上傳");
     finally { try { Directory.Delete(mediaRoot, true); } catch (IOException) { } }
 }
 
+// ---------- 啟動專案（AppService、Runtimes） ----------
+Console.WriteLine("啟動專案");
+{
+    var appRoot = Path.Combine(Path.GetTempPath(), "ailocalsync-app-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(appRoot);
+    try
+    {
+        Check("空資料夾看不出怎麼啟動", AppService.DetectStart(appRoot) is null);
+        File.WriteAllText(Path.Combine(appRoot, "index.html"), "<p>hi</p>");
+        File.WriteAllText(Path.Combine(appRoot, "app.js"), "document.title = 'x';");
+        Check("只有靜態網頁（含給瀏覽器的 app.js）不當成伺服器", AppService.DetectStart(appRoot) is null);
+        File.WriteAllText(Path.Combine(appRoot, "app.py"), "print('x')");
+        Check("app.py → python", AppService.DetectStart(appRoot) is { Runtime: "python", Display: "python app.py" });
+        File.WriteAllText(Path.Combine(appRoot, "server.js"), "// server");
+        Check("server.js 優先於 app.py", AppService.DetectStart(appRoot) is { Runtime: "node", Display: "node server.js", NeedsNpmInstall: false });
+        File.WriteAllText(Path.Combine(appRoot, "package.json"), "{ \"scripts\": { \"start\": \"node ./src/main.js\" }, \"dependencies\": { \"express\": \"^4\" } }");
+        var direct = AppService.DetectStart(appRoot);
+        Check("package.json 的 start 是 node 檔名時直接執行 node", direct is { Command: "node", NeedsNpmInstall: true } && direct.Args.Single() == Path.Combine("src", "main.js"));
+        File.WriteAllText(Path.Combine(appRoot, "package.json"), "{ \"scripts\": { \"start\": \"node ../outside.js\" } }");
+        Check("start 指到資料夾外面時改走 npm start", AppService.DetectStart(appRoot) is { Command: "npm" });
+        File.WriteAllText(Path.Combine(appRoot, "package.json"), "{ \"scripts\": { \"start\": \"vite --port 3000 && echo hi\" } }");
+        Check("其他的 start 指令走 npm start（不自己組指令）", AppService.DetectStart(appRoot) is { Command: "npm", Display: "npm start" });
+        File.WriteAllText(Path.Combine(appRoot, "package.json"), "{ not json");
+        Check("package.json 壞掉時不丟例外", AppService.DetectStart(appRoot) is null);
+        File.Delete(Path.Combine(appRoot, "package.json"));
+        File.Delete(Path.Combine(appRoot, "server.js"));
+        File.Delete(Path.Combine(appRoot, "app.py"));
+        Directory.CreateDirectory(Path.Combine(appRoot, "src", "Web"));
+        File.WriteAllText(Path.Combine(appRoot, "src", "Web", "Web.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk.Web\"></Project>");
+        File.WriteAllText(Path.Combine(appRoot, "Tool.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>");
+        var web = AppService.DetectStart(appRoot);
+        Check("ASP.NET Core 專案 → dotnet run（主控台專案不算）", web is { Runtime: "dotnet" } && web.Args.Contains(Path.Combine("src", "Web", "Web.csproj")));
+
+        Check("從輸出找連接埠", AppService.PortsIn("Server running at http://localhost:3000/\nlistening on port 8080, PORT=8080").SequenceEqual(new[] { 3000, 8080 }));
+        Check("輸出裡沒有連接埠", AppService.PortsIn("ready. 2026-12-30 10:20:30").Count == 0);
+        Check("只處理自己的操作", AppService.Handles("appStart") && AppService.Handles("runtimeInstall") && !AppService.Handles("check"));
+
+        const string index = "[{\"version\":\"v25.2.0\",\"files\":[\"win-x64-zip\"],\"lts\":false},{\"version\":\"v24.11.1\",\"files\":[\"linux-x64\"],\"lts\":\"Krypton\"},{\"version\":\"v24.11.0\",\"files\":[\"win-x64-zip\",\"win-x64-msi\"],\"lts\":\"Krypton\"},{\"version\":\"v20.18.0\",\"files\":[\"win-x64-zip\"],\"lts\":\"Iron\"}]";
+        Check("挑最新、有 Windows zip 的 LTS", Runtimes.PickNodeVersion(index) == "v24.11.0");
+        Check("太舊的 LTS 不用", Runtimes.PickNodeVersion("[{\"version\":\"v20.18.0\",\"files\":[\"win-x64-zip\"],\"lts\":\"Iron\"}]") is null);
+        Check("版本字串不合格式就略過", Runtimes.PickNodeVersion("[{\"version\":\"v24.1.0/../x\",\"files\":[\"win-x64-zip\"],\"lts\":\"K\"}]") is null);
+        var sha = new string('a', 64);
+        Check("從檢查碼清單找檔案", Runtimes.ShaFor(sha.ToUpperInvariant() + "  node-v24.11.0-win-x64.zip\n" + new string('b', 64) + "  node-v24.11.0-x64.msi\n", "node-v24.11.0-win-x64.zip") == sha);
+        Check("清單裡沒有那個檔案", Runtimes.ShaFor(sha + "  other.zip\n", "node-v24.11.0-win-x64.zip") is null);
+
+        var apps = new AppService([new CheckFolder(new SyncRoot("ro", appRoot, true), false, new Dictionary<string, CheckCommandConfig>())], _ => { });
+        using var startDoc = JsonDocument.Parse("{\"id\":\"1\",\"op\":\"appStart\",\"root\":\"ro\"}");
+        var denied = await apps.DispatchAsync(startDoc.RootElement, CancellationToken.None);
+        Check("沒有開放執行的資料夾不能啟動", !denied["ok"]!.GetValue<bool>() && denied["code"]!.GetValue<string>() == "forbidden");
+        using var installDoc = JsonDocument.Parse("{\"id\":\"2\",\"op\":\"runtimeInstall\",\"root\":\"ro\",\"name\":\"node\"}");
+        Check("沒有開放執行的資料夾不能下載 Node.js", (await apps.DispatchAsync(installDoc.RootElement, CancellationToken.None))["code"]!.GetValue<string>() == "forbidden");
+        using var unknownDoc = JsonDocument.Parse("{\"id\":\"3\",\"op\":\"appStart\",\"root\":\"nope\"}");
+        Check("沒有開放的資料夾名稱", (await apps.DispatchAsync(unknownDoc.RootElement, CancellationToken.None))["code"]!.GetValue<string>() == "not_found");
+    }
+    finally { try { Directory.Delete(appRoot, true); } catch (IOException) { } }
+}
+
 Console.WriteLine();
 foreach (var note in skippedNotes) Console.WriteLine("略過：" + note);
 Console.WriteLine($"通過 {passed}，失敗 {failures.Count}");

@@ -439,3 +439,7 @@ label.check.wrap { white-space: normal; }
 .guide table.keys .key-actions { display: flex; gap: 6px; margin-top: 4px; }
 .guide table.keys td > .btn.small { margin-top: 4px; }
 .guide table.keys tr.fresh td { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+
+/* 專案資料夾列：啟動、開啟、停止專案 */
+.app-controls { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; flex-wrap: wrap; }
+.app-controls a.btn { text-decoration: none; }

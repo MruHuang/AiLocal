@@ -53,9 +53,11 @@ export function apiHeaders(settings, json) {
 /** 把 HTTP 錯誤轉成看得懂的訊息。 */
 export function httpError(status, bodyText) {
   var detail = '';
+  var code = '';
   try {
     var j = JSON.parse(bodyText);
     detail = j.error || j.message || '';
+    code = typeof j.code === 'string' ? j.code : '';
   } catch (e) {
     detail = (bodyText || '').slice(0, 300);
   }
@@ -66,6 +68,7 @@ export function httpError(status, bodyText) {
   else msg = detail || ('伺服器回應錯誤 (' + status + ')');
   var err = new Error(msg);
   err.status = status;
+  if (code) err.code = code;
   return err;
 }
 

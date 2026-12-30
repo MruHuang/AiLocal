@@ -37,6 +37,6 @@ public static class SyncHost
         var checks = BuildCheckService(config, guard, log);
         return new AgentClient(config, config.GetApiKey(), files, roots, limits, log, checks.Service,
             config.Folders.Where(f => f.AllowRun).Select(f => f.Name).ToList(),
-            new MediaService(roots, guard, config.Server, config.GetApiKey(), log));
+            new MediaService(roots, guard, config.Server, config.GetApiKey(), log), new AppService(checks.Folders, log));
     }
 }

@@ -37,7 +37,7 @@ export function openSyncFolder(settings, item) {
     folder.entries = (data.entries || []).filter(function (e) { return e.type === 'file'; }).map(function (e) {
       return { path: e.path, size: e.size || 0, file: { text: function () { return syncRead(folder, e.path).then(function (t) { return t == null ? '' : t; }); } } };
     });
-    return folder;
+    return syncAppInfo(folder).then(function () { return folder; });
   });
 }
 
@@ -75,4 +75,57 @@ export function syncChecksInfo(folder) {
 export function syncRunChecks(folder, checks, signal) {
   var s = folder.sync;
   return fetchJson(s.settings, s.base + '/check', { method: 'POST', body: { root: s.root, stopOnFailure: true, checks: checks }, signal: signal });
+}
+
+/**
+ * 啟動專案的資訊：那台電腦有哪些執行環境（Node.js、Python、.NET）、專案怎麼啟動、是不是正在執行。
+ * 結果也記在 folder.sync.app；工具或閘道是舊版（沒有這個功能）時是 null。
+ */
+export function syncAppInfo(folder) {
+  var s = folder.sync;
+  return fetchJson(s.settings, s.base + '/app?' + q({ root: s.root })).then(function (info) {
+    s.app = info && info.runtimes ? info : null;
+    return s.app;
+  }, function () {
+    s.app = null;
+    return null;
+  });
+}
+
+/** action：start（啟動或重新啟動，等到可以連線才回來）、stop、install-node（下載免安裝版 Node.js）。 */
+export function syncApp(folder, action, signal) {
+  var s = folder.sync;
+  return fetchJson(s.settings, s.base + '/app', { method: 'POST', body: { root: s.root, action: action }, signal: signal });
+}
+
+/**
+ * 啟動專案；那台電腦沒有 Node.js 時先下載免安裝版再啟動。onStatus(text) 回報進度。
+ * 回傳工具的結果 { running, url, message, output, … }，並更新 folder.sync.app。
+ */
+export function syncStartApp(folder, signal, onStatus) {
+  function start() { return syncApp(folder, 'start', signal); }
+  return start().catch(function (err) {
+    var app = folder.sync.app;
+    if (err.code !== 'missing_runtime' || !app || !app.canInstallNode || !/Node\.js/.test(err.message)) throw err;
+    if (onStatus) onStatus('第一次使用：下載 Node.js（約 35 MB，放在 AiLocal 自己的資料夾，不改系統設定）…');
+    return syncApp(folder, 'install-node', signal).then(start);
+  }).then(function (result) {
+    var app = folder.sync.app;
+    if (app) {
+      app.running = !!result.running;
+      app.url = result.running ? result.url : '';
+      if (result.runtime && app.runtimes[result.runtime]) {
+        app.runtimes[result.runtime].available = true;
+        app.runtimes[result.runtime].version = result.runtimeVersion || app.runtimes[result.runtime].version;
+      }
+    }
+    return result;
+  });
+}
+
+export function syncStopApp(folder) {
+  return syncApp(folder, 'stop').then(function (result) {
+    if (folder.sync.app) { folder.sync.app.running = false; folder.sync.app.url = ''; }
+    return result;
+  });
 }
