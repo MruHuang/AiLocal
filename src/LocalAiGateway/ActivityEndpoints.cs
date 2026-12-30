@@ -40,7 +40,11 @@ public sealed partial class ActivityTracker
     /// 禮讓排隊：別人正在用「不同的模型」對話時先等著，等對方結束才開始（同一個模型不用等，Ollama 自己會排隊）。
     /// 比自己早排隊、要用不同模型的人也要先讓，免得後來的人一直插隊。用戶端中斷時丟出 OperationCanceledException。
     /// </summary>
-    public async Task<IDisposable> BeginQueuedAsync(string owner, string model, string kind, CancellationToken ct, TimeSpan? maxWait = null, int pollMs = 500)
+    /// <remarks>
+    /// voluntary 是 false 時（使用者沒有選禮讓排隊）只在「別人正在用獨佔的大模型」時才等：那種模型比顯示卡大，
+    /// 這時再載入別的模型兩邊都會變得很慢（2026-12-30 使用者要求強制排隊）。
+    /// </remarks>
+    public async Task<IDisposable> BeginQueuedAsync(string owner, string model, string kind, CancellationToken ct, TimeSpan? maxWait = null, int pollMs = 500, bool voluntary = true)
     {
         var id = Interlocked.Increment(ref _next);
         var entry = new Entry(id, owner, model, kind, DateTime.UtcNow, Queued: true);
@@ -53,7 +57,7 @@ public sealed partial class ActivityTracker
             {
                 lock (_gate)
                 {
-                    if (DateTime.UtcNow >= deadline || !MustWait(entry))
+                    if (DateTime.UtcNow >= deadline || !MustWait(entry, voluntary))
                     {
                         _active[id] = entry with { Queued = false };
                         return scope;
@@ -69,9 +73,13 @@ public sealed partial class ActivityTracker
         }
     }
 
-    private bool MustWait(Entry me) => _active.Values.Any(e =>
+    /// <summary>判斷模型是不是獨佔的大模型；預設看模型目錄，測試時可以換掉。</summary>
+    public Func<string, bool> IsExclusive { get; set; } = OllamaApi.CatalogExclusive;
+
+    private bool MustWait(Entry me, bool voluntary) => _active.Values.Any(e =>
         e.Id != me.Id && e.Owner != me.Owner && e.Kind == "chat" && e.Model.Length > 0 &&
-        !e.Model.Equals(me.Model, StringComparison.OrdinalIgnoreCase) && (!e.Queued || e.Id < me.Id));
+        !e.Model.Equals(me.Model, StringComparison.OrdinalIgnoreCase) && (!e.Queued || e.Id < me.Id) &&
+        (voluntary || IsExclusive(e.Model)));
 
     public IReadOnlyList<Entry> Snapshot() => _active.Values.OrderBy(e => e.StartedUtc).ToList();
 

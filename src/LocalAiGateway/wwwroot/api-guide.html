@@ -184,6 +184,7 @@
       <ul>
         <li>單一請求的內容上限是 100 MB（圖片請先縮小）。</li>
         <li>每個模型一次只處理一個請求，多個程式同時呼叫同一個模型會排隊；同時用到不同模型時，顯示卡記憶體不夠會先卸載再載入，速度會慢很多。</li>
+        <li>有人正在使用放不進顯示卡的大模型（<code>gpt-oss:20b</code>、<code>qwen3.6:35b-a3b</code>）時，其他使用者用別的模型的對話請求會先等他結束才開始（最多 10 分鐘），逾時時間請設寬一點；向量與自動補完不受影響。</li>
         <li>一次對話（輸入加輸出）的上限是 16,384 tokens，超過的部分模型看不到；長文件請分段處理。</li>
         <li>網頁前端可以直接從瀏覽器呼叫（伺服器允許跨來源請求），但 Key 會出現在網頁原始碼裡，只適合內部使用的頁面；對外的網站請由後端呼叫。</li>
         <li>完整的範例程式在專案的 <a href="https://github.com/MruHuang/AiLocal/tree/main/samples" target="_blank" rel="noopener">samples</a>：C#（OpenAI SDK 串流、HttpClient）與原生 JavaScript 串流元件。</li>

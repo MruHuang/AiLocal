@@ -5,7 +5,7 @@ import {
 } from './common.js';
 import {
   codeFiles, chatFiles, mergeFiles, makeZip, estimateMessages, fitHistory, replyReserve, writableFiles, checkProblems,
-  unmetExpectations, planSyncChecks, syncCheckProblems, syncCheckSummary, activityAdvice, heavyModelNote, textToolCall, agentNote, trimToolResults, claimsFileChange
+  unmetExpectations, planSyncChecks, syncCheckProblems, syncCheckSummary, activityAdvice, heavyModelNote, modelContext, pickContext, compactCut, summaryRequest, SUMMARY_SYSTEM_PROMPT, summaryChunks, textToolCall, agentNote, trimToolResults, claimsFileChange
 } from './chat-core.js';
 import {
   pickFolder, chooseFolderFiles, writeBack, canWriteBack, canWrite, writeFilesDirect, findCheckPages, runPageCheck
@@ -32,6 +32,8 @@ var CONTINUE_TEXT = '請從剛才中斷的地方接著寫完，不要重複已�
 
 // 聯網搜尋：模型透過工具呼叫要求伺服器搜尋或讀取網頁，最多來回幾輪後強制作答
 var MAX_WEB_ROUNDS = 4;
+var MAX_GROW = 3;            // 回答被截斷時，最多加大上下文重新產生幾次
+var MAX_AUTO_CONTINUE = 2;   // 已經加到最大還是被截斷時，最多自動「繼續」幾次
 var MAX_AGENT_ROUNDS = 30;   // 代理模式一次回答最多幾輪工具呼叫
 var MAX_AGENT_FIXES = 3;     // 代理模式檢查沒過時，最多自動請模型再修幾次
 var STORE_DESKTOP_FOLDER = 'ailocal.desktop.folder';
@@ -151,6 +153,7 @@ function createState() {
     contexts: {},
     folder: null,   // 最近一次附加的資料夾；有 handle（Chrome／Edge 在 localhost 或 https）時可以寫回
     auto: { on: false, round: 0, sending: false },  // 自主模式：寫回 → 檢查 → 有錯就請模型修
+    autoContinue: 0, continuing: false,   // 回答被截斷時自動接著寫的次數
     agent: { on: false },   // 代理模式：模型用工具自己讀寫資料夾（桌面版、AiLocalSync 的資料夾）
     desktop: null           // 在桌面版裡開啟時，桌面程式回報的設定
   };
@@ -183,6 +186,9 @@ function persistChats(state) {
       title: c.title,
       skip: c.skip || 0,
       scale: c.scale || 0,
+      ctx: c.ctx || undefined,                  // 這個對話加大過的上下文（依模型）
+      summary: c.summary || undefined,          // 較早的對話濃縮成的摘要，與濃縮到第幾則
+      summaryUpTo: c.summaryUpTo || undefined,
       messages: c.messages.map(function (m) {
         if (!m.images) return m;
         var copy = Object.assign({}, m, { imageCount: m.images.length });
@@ -212,6 +218,9 @@ function fillAssistantBody(body, msg, done) {
 
 /** 模型的上下文長度：已載入時用 Ollama 回報的數字，否則用模型目錄裡 Agent 版本的設定或伺服器預設值。 */
 function contextFor(state, name) {
+  var info = modelContext(state.catalog, name, state.contexts[name]);
+  var chat = currentChat(state);
+  if (info.send || (chat && chat.ctx && chat.ctx[name])) return Math.min(info.max, Math.max(info.base, (chat && chat.ctx && chat.ctx[name]) || 0));
   if (state.contexts[name]) return state.contexts[name];
   var variant = (state.catalog.agentVariants || []).find(function (v) { return v.name === name || v.name + ':latest' === name; });
   return variant && variant.numCtx ? Math.min(variant.numCtx, variant.fallbackNumCtx || variant.numCtx) : DEFAULT_CONTEXT;
@@ -511,9 +520,14 @@ function renderActivityHint(state, els, data) {
     return;
   }
   box.className = 'activity-hint ' + advice.level;
-  var queueing = advice.suggest && state.settings.queue;
+  // 對方用的是獨佔的大模型（模型目錄的 exclusive，或它的 Agent 版本）：閘道一律讓其他人排隊
+  var forced = advice.level === 'conflict' && advice.others.some(function (name) {
+    var base = name.replace(/-agent$/, '').replace(/:latest$/, '');
+    return (state.catalog.models || []).some(function (m) { return m.exclusive && m.name === base; });
+  });
+  var queueing = advice.suggest && (state.settings.queue || forced);
   box.appendChild(document.createTextNode(queueing
-    ? '⏳ 另一位使用者正在使用 ' + advice.suggest + '。你開了「禮讓排隊」：現在送出的話，會等對方結束才開始。'
+    ? '⏳ 另一位使用者正在使用 ' + advice.suggest + '。' + (forced ? '它是放不進顯示卡的大模型，其他模型的訊息一律排隊：' : '你開了「禮讓排隊」：') + '現在送出的話，會等對方結束才開始。'
     : (advice.level === 'conflict' ? '⚠ ' : '⏳ ') + advice.text));
   var canSwitch = advice.suggest && Array.prototype.some.call(els.selModel.options, function (o) { return o.value === advice.suggest; });
   if (canSwitch && els.btnStop.hidden) {
@@ -527,7 +541,7 @@ function renderActivityHint(state, els, data) {
     });
     box.appendChild(btn);
   }
-  if (advice.suggest) {
+  if (advice.suggest && !forced) {
     // 要不要等，由每個使用者自己決定；設定裡也有同一個選項
     var label = document.createElement('label');
     label.className = 'check';
@@ -738,6 +752,9 @@ function sendMessage(state, els, refresh) {
   // 使用者自己送出的訊息重新計算自主模式的輪數；自主模式自己送的修正要求不重算
   if (state.auto.sending) state.auto.sending = false;
   else state.auto.round = 0;
+  // 自動「繼續」的次數也一樣：使用者自己送出時重算
+  if (state.continuing) state.continuing = false;
+  else state.autoContinue = 0;
 
   var chat = currentChat(state);
   if (!chat) {
@@ -751,6 +768,13 @@ function sendMessage(state, els, refresh) {
     if (!a.image) content += '\n\n檔案 `' + a.name + '`：\n```' + a.lang + '\n' + a.text + '\n```';
   });
   var display = text + (state.attachments.length ? '\n📎 ' + state.attachments.map(function (a) { return a.name; }).join(', ') : '');
+
+  // 這則訊息本身就超過模型放得下的量（加到上限也一樣）：先問，免得寫到一半才中斷
+  var limit = modelContext(state.catalog, state.settings.model, state.contexts[state.settings.model]).max;
+  var room = (limit - replyReserve(limit, !!state.settings.think)) / ((chat && chat.scale) || 1.05);
+  var size = estimateMessages([{ role: 'user', content: content, images: images.length ? images : null }, { role: 'system', content: systemPrompt(state.settings) }]);
+  if (size > room && !confirm('這則訊息大約 ' + Math.round(size / 1000) + ' 千 token，超過「' + state.settings.model + '」放得下的量（約 ' + Math.round(room / 1000) +
+    ' 千）。送出的話前面的內容會被截掉，回答也可能中斷。\n\n建議減少附加的檔案、分幾次問，或改用上下文較大的模型。仍然要送出嗎？')) return;
 
   var userMsg = { role: 'user', content: content || '請描述這張圖片', display: display };
   if (images.length) userMsg.images = images.map(function (a) { return a.image; });
@@ -769,16 +793,96 @@ function sendMessage(state, els, refresh) {
   var bodyEl = replyEl.querySelector('.body');
   // 對話太長時不再送出最早的幾則，留空間給這次的回答；否則模型寫到一半上下文就滿了
   var agentOn = !!(state.agent.on && state.folder && state.folder.sync);
-  var systemMessage = { role: 'system', content: systemPrompt(state.settings) };
-  var contextLength = contextFor(state, state.settings.model);
-  var budget = (contextLength - replyReserve(contextLength)) / (chat.scale || 1.05);
-  var fit = fitHistory(chat.messages.slice(0, -1).map(function (m) {
+  var thinking = !!state.settings.think;
+  var ctxInfo = modelContext(state.catalog, state.settings.model, state.contexts[state.settings.model]);
+  var systemMessage, contextLength, budget, fit, payloadMessages, numCtx;
+  var grows = 0;
+  var compacted = 0;
+  /**
+   * 決定這次用多大的上下文並準備要送的訊息。先估算「整段對話 + 留給回答的空間」，放不下就加大（每次加倍，到這個模型的上限為止）；
+   * 加到上限還放不下才修剪最早的對話。minCtx：回答被截斷後重來時，至少要用這麼大。
+   */
+  function sendable(m) {
     var x = { role: m.role, content: m.content + (m.role === 'assistant' ? agentNote(m.steps) : '') };
     if (m.images) x.images = m.images;
     return x;
-  }), budget, chat.skip, estimateMessages([systemMessage]) + (state.settings.web ? 400 : 0) + (agentOn ? 2500 : 0));   // 代理模式另外有工具說明與檔案清單
-  chat.skip = fit.skip;
-  var payloadMessages = [systemMessage].concat(fit.messages);
+  }
+
+  /**
+   * 上下文已經加到這個模型的上限、對話又用掉八成空間時：請模型把較早的對話濃縮成交接摘要，之後只送「摘要 + 最近幾則」。
+   * 畫面上的對話不變。濃縮失敗（或被停止以外的錯誤）就照舊由 fitHistory 丟掉最早的訊息。
+   */
+  function compactIfNeeded() {
+    if (contextLength < ctxInfo.max) return Promise.resolve();
+    var from = chat.summaryUpTo || 0;
+    var msgs = chat.messages.slice(from, -1);
+    var scale = chat.scale || 1.05;
+    var cut = compactCut(msgs.map(function (m) { return estimateMessages([sendable(m)]) * scale; }), budget);
+    if (!cut) return Promise.resolve();
+    els.statusText.textContent = '對話很長，正在把較早的內容濃縮成摘要…';
+    reply.reasoning = '';
+    // 一次放不下就分批：每一批接著前一份摘要整理，最前面的內容才不會被丟掉
+    var maxChars = Math.max(4000, Math.floor(budget * 1.2));
+    var chunks = summaryChunks(msgs.slice(0, cut).map(sendable), maxChars);
+    var summary = chat.summary || '';
+    var failed = false;
+    var run = chunks.reduce(function (p, chunk, i) {
+      return p.then(function () {
+        if (failed) return;
+        if (chunks.length > 1) els.statusText.textContent = '對話很長，正在把較早的內容濃縮成摘要（' + (i + 1) + '/' + chunks.length + '）…';
+        return streamChat(state.settings, {
+          model: state.settings.model,
+          messages: [{ role: 'system', content: SUMMARY_SYSTEM_PROMPT },
+            { role: 'user', content: summaryRequest(chunk, summary, maxChars + 6000) }],
+          think: canThink ? false : undefined,
+          temperature: 0.2,
+          numCtx: numCtx,
+          signal: controller.signal
+        }, function () {}).then(function (r) {
+          var text = String(r.content || '').trim();
+          if (text.length < 80 || r.doneReason === 'length') failed = true;
+          else summary = text;
+        });
+      });
+    }, Promise.resolve());
+    return run.then(function () {
+      if (failed) return;
+      chat.summary = summary;
+      chat.summaryUpTo = from + cut;
+      chat.skip = 0;
+      compacted = cut;
+      prepare(contextLength);
+    }, function (err) {
+      if (err.name === 'AbortError') throw err;
+    }).then(function () { els.statusText.textContent = '已連線，共 ' + state.models.length + ' 個模型'; });
+  }
+
+  function prepare(minCtx) {
+    systemMessage = { role: 'system', content: systemPrompt(state.settings) };
+    // 較早的對話濃縮過的話，送出的是「摘要 + 之後的訊息」
+    var history = (chat.summary ? [
+      { role: 'user', content: '【先前對話的摘要】這個對話前面的內容太長，已經整理成以下摘要；請把它當成我們已經談過的內容：\n\n' + chat.summary },
+      { role: 'assistant', content: '了解，我會依這份摘要繼續。' }
+    ] : []).concat(chat.messages.slice(chat.summaryUpTo || 0, -1).map(sendable));
+    var scale = chat.scale || 1.05;
+    var extra = estimateMessages([systemMessage]) + (state.settings.web ? 400 : 0) + (agentOn ? 2500 : 0);   // 代理模式另外有工具說明與檔案清單
+    chat.ctx = chat.ctx || {};
+    var current = Math.min(ctxInfo.max, Math.max(ctxInfo.base, chat.ctx[state.settings.model] || 0, minCtx || 0));
+    contextLength = current;
+    for (var i = 0; i < 6; i++) {
+      var need = (estimateMessages(history) + extra) * scale + replyReserve(contextLength, thinking);
+      var next = pickContext(contextLength, ctxInfo.max, need);
+      if (next === contextLength) break;
+      contextLength = next;
+    }
+    if (contextLength > ctxInfo.base) chat.ctx[state.settings.model] = contextLength;
+    numCtx = ctxInfo.send || contextLength !== ctxInfo.base ? contextLength : 0;
+    budget = (contextLength - replyReserve(contextLength, thinking)) / scale;
+    fit = fitHistory(history, budget, chat.skip, extra);
+    chat.skip = fit.skip;
+    payloadMessages = [systemMessage].concat(fit.messages);
+  }
+  prepare(0);
 
   var controller = new AbortController();
   state.controller = controller;
@@ -807,11 +911,21 @@ function sendMessage(state, els, refresh) {
     var speed = last ? tokensPerSecond(last) : '';
     reply.meta = reply.model + ' · ' + ((Date.now() - started) / 1000).toFixed(1) + ' 秒' +
       (speed ? ' · ' + speed : '') + (note ? ' · ' + note : '') +
+      (grows ? ' · 上下文不夠，已加大到 ' + Math.round(contextLength / 1024) + 'K 重新產生' : '') +
+      (compacted ? ' · 對話很長，較早的 ' + compacted + ' 則已濃縮成摘要' : '') +
       (fit.skip ? ' · 對話較長，最早的 ' + fit.skip + ' 則這次沒有送給模型' : '') + (fit.clipped ? ' · 上一則回答只送出結尾' : '');
     persistChats(state);
     paint(true);
     replyEl.appendChild(createMetaEl(reply, state, els));
     refreshLoaded(state, els);
+    // 上下文已經加到這個模型的上限還是被截斷：自動請模型接著寫（最多 MAX_AUTO_CONTINUE 次）
+    if (reply.truncated && !note && currentChat(state) === chat && state.autoContinue < MAX_AUTO_CONTINUE) {
+      state.autoContinue++;
+      state.continuing = true;
+      els.txtInput.value = CONTINUE_TEXT;
+      els.btnSend.click();
+      return;
+    }
     if (state.auto.on && !agentOn && !note && currentChat(state) === chat) autoStep(state, els, chat, reply);
   }
 
@@ -827,6 +941,7 @@ function sendMessage(state, els, refresh) {
       think: canThink ? !!state.settings.think : undefined,
       temperature: Number(state.settings.temperature),
       tools: withTools ? (Array.isArray(withTools) ? withTools : WEB_TOOLS) : null,
+      numCtx: numCtx,
       signal: controller.signal
     }, function (r) {
       last = r;
@@ -835,6 +950,10 @@ function sendMessage(state, els, refresh) {
       schedulePaint();
     }).then(function (r) {
       reply.truncated = r.doneReason === 'length';
+      // 被截斷而且還能加大：不接著寫，直接用更大的上下文整個重新產生（接著寫等於要模型重新想一次，不如給足空間）
+      if (reply.truncated && contextLength < ctxInfo.max && grows < MAX_GROW) {
+        throw Object.assign(new Error('上下文不夠'), { name: 'GrowContext' });
+      }
       // 用模型回報的實際 token 數校正估算（Ollama 的 prompt_eval_count 是整段提示的長度，命中快取時也一樣），多留 3%
       if (r.promptTokens > 300 && sentEstimate > 300) {
         chat.scale = Math.min(3, Math.max(0.6, 1.03 * r.promptTokens / sentEstimate));
@@ -950,7 +1069,7 @@ function sendMessage(state, els, refresh) {
 
   // 代理模式：模型自己讀檔、改檔、檢查，直到它不再呼叫工具；改過檔案而沒檢查時自動檢查，沒過就請它再修
   function agentRun() {
-    reply.steps = [];
+    reply.steps = (reply.steps || []).filter(function (s) { return s.kind === 'note'; });
     var folder = state.folder;
     var canWriteFolder = !!folder.sync.writable;
     var small = contextLength < 24000;   // 上下文小的模型：檔案清單列少一點，留空間讀檔
@@ -1019,7 +1138,23 @@ function sendMessage(state, els, refresh) {
     });
   }
 
-  (agentOn ? agentRun() : state.settings.web ? webAuto() : streamOnce(false)).then(function () {
+  function start() {
+    return (agentOn ? agentRun() : state.settings.web ? webAuto() : streamOnce(false)).catch(function (err) {
+      if (err.name !== 'GrowContext') throw err;
+      grows++;
+      var bigger = Math.min(ctxInfo.max, contextLength * 2);
+      reply.content = '';
+      reply.reasoning = '';
+      reply.truncated = false;
+      delete reply.check;
+      reply.steps = [{ type: 'tool', kind: 'note', label: '↗ 上下文 ' + Math.round(contextLength / 1024) + 'K 不夠用，加大到 ' + Math.round(bigger / 1024) + 'K 重新產生（模型要重新載入，請稍等）' }];
+      schedulePaint();
+      prepare(bigger);
+      return start();
+    });
+  }
+
+  compactIfNeeded().then(start).then(function () {
     finish('');
   }).catch(function (err) {
     if (err.name === 'AbortError') { finish('已停止'); return; }
@@ -1117,7 +1252,8 @@ function updateFolderUi(state, els) {
 /** 有大上下文的 Agent 版本（同名加 -agent）就改用它：讀檔需要比較多空間。 */
 function preferAgentModel(state, els) {
   var name = state.settings.model;
-  if (!name || /-agent$/.test(name)) return;
+  // 目錄已經替這個模型設定了網頁用的大上下文（chatNumCtx）就不用換
+  if (!name || /-agent$/.test(name) || modelContext(state.catalog, name).send) return;
   var alt = name + '-agent';
   if (!state.models.some(function (m) { return m.name === alt; })) return;
   state.settings.model = alt;

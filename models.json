@@ -3,18 +3,20 @@
   "updated": "2026-12-23",
   "minOllamaVersion": "0.30.5",
   "models": [
-    { "name": "qwen3.5:9b",              "role": "main",         "enabled": true,  "minRamGB": 16, "sizeGB": 6.6,  "use": "主力：.NET / 網頁程式、中文問答、統計分析，也看得懂圖片（旅遊剪輯畫面分析）；完全放進 GPU，速度最快" },
+    { "name": "qwen3.5:9b",              "role": "main",         "enabled": true,  "minRamGB": 16, "sizeGB": 6.6,  "chatNumCtx": 65536, "chatMaxNumCtx": 131072, "use": "主力：.NET / 網頁程式、中文問答、統計分析，也看得懂圖片（旅遊剪輯畫面分析）；完全放進 GPU，速度最快" },
     { "name": "qwen2.5-coder:1.5b-base", "role": "autocomplete", "enabled": true,  "minRamGB": 8,  "sizeGB": 1.0,  "use": "VS Code 打字時的自動補完（FIM）；Ollama 上較新的模型都不支援 FIM，所以維持這個" },
     { "name": "qwen3-embedding:0.6b",    "role": "embed",        "enabled": true,  "minRamGB": 8,  "sizeGB": 0.6,  "use": "VS Code 專案程式碼索引（@codebase），中文檢索比 nomic-embed-text 準" },
-    { "name": "qwen3.6:35b-a3b",         "role": "coder-max",    "enabled": true,  "minRamGB": 32, "sizeGB": 23.0, "use": "品質最高的程式模型（MoE，約一半放系統記憶體，速度中等），也看得懂圖片" },
-    { "name": "gemma4:12b-it-qat",       "role": "general",      "enabled": true,  "minRamGB": 16, "sizeGB": 7.2,  "use": "Google Gemma 4：另一家的中文問答與看圖，可和主力模型交叉比對" },
-    { "name": "gpt-oss:20b",             "role": "reasoning",    "enabled": true,  "minRamGB": 24, "sizeGB": 14.0, "use": "OpenAI 開源模型，推理能力強（中文較弱，部分放系統記憶體）" },
+    { "name": "qwen3.6:35b-a3b",         "role": "coder-max",    "enabled": true,  "minRamGB": 32, "sizeGB": 23.0, "chatNumCtx": 32768, "chatMaxNumCtx": 65536, "exclusive": true, "use": "品質最高的程式模型（MoE，約一半放系統記憶體，速度中等），也看得懂圖片" },
+    { "name": "gemma4:12b-it-qat",       "role": "general",      "enabled": true,  "minRamGB": 16, "sizeGB": 7.2,  "chatNumCtx": 65536, "use": "Google Gemma 4：另一家的中文問答與看圖，可和主力模型交叉比對" },
+    { "name": "gpt-oss:20b",             "role": "reasoning",    "enabled": true,  "minRamGB": 24, "sizeGB": 14.0, "chatNumCtx": 32768, "exclusive": true, "use": "OpenAI 開源模型，推理能力強（中文較弱，部分放系統記憶體）" },
     { "name": "ornith-1.5:9b",           "role": "coder",        "enabled": false, "minRamGB": 16, "sizeGB": 6.6,  "use": "選用：DeepReinforce 以 Qwen3.5-9B 微調的程式模型，官方數據寫程式比主力強；授權未標示，商用前請先確認" }
   ],
+  "_chatNumCtx說明": "chatNumCtx 是網頁（對話、統計分析）與閘道自己的請求用的上下文長度，所有人相同才不會讓 Ollama 一直重新載入；chatMaxNumCtx（Agent 版本是 maxNumCtx）是對話放不下或回答被截斷時最多加大到多少。數字是 2026-12-30 在 RTX 4070 SUPER 12GB 上量的：qwen3.5:9b 64K 佔 6.4 GB、128K 佔 7.8 GB，都整個在顯示卡（75 tok/s）；gemma4 64K 佔 7.0 GB；gpt-oss:20b 與 qwen3.6:35b-a3b 本來就有一部分在系統記憶體，加大後速度幾乎不變。換硬體要重新量。",
+  "_exclusive說明": "exclusive=true 的模型比顯示卡記憶體大：有人正在用它（或它的 Agent 版本）對話時，其他使用者要用別的模型的對話請求一律由閘道排隊，等它結束才開始（自動補完與向量不受影響）。",
   "_agentVariants說明": "Agent 專用版本：同一個模型檔，只把上下文（num_ctx）開大，給 VS Code Agent 與專案開發模式使用（OpenAI 相容 API 無法由用戶端指定上下文）。安裝程式會在原模型已安裝時自動建立；有 fallbackNumCtx 的會檢查是否整個放進顯示卡，放不下就改用較小的上下文",
   "agentVariants": [
-    { "name": "qwen3.6:35b-a3b-agent", "from": "qwen3.6:35b-a3b", "numCtx": 32768,                           "use": "專案開發首選：品質最高（約一半放系統記憶體，速度中等），上下文 32K" },
-    { "name": "qwen3.5:9b-agent",      "from": "qwen3.5:9b",      "numCtx": 65536, "fallbackNumCtx": 32768, "use": "專案開發快速版：整個放進顯示卡，上下文 64K（放不下時 32K）" }
+    { "name": "qwen3.6:35b-a3b-agent", "from": "qwen3.6:35b-a3b", "numCtx": 32768,                           "maxNumCtx": 65536, "use": "專案開發首選：品質最高（約一半放系統記憶體，速度中等），上下文 32K" },
+    { "name": "qwen3.5:9b-agent",      "from": "qwen3.5:9b",      "numCtx": 65536, "fallbackNumCtx": 32768, "maxNumCtx": 131072, "use": "專案開發快速版：整個放進顯示卡，上下文 64K（放不下時 32K）" }
   ],
   "retired": [
     { "name": "qwen2.5-coder:14b", "replacedBy": "qwen3.5:9b" },

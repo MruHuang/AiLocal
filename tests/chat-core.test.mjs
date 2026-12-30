@@ -329,6 +329,32 @@ eq(syncCheckSummary([{ name: 'dotnet-build', passed: true, durationMs: 2300 }, {
   eq(core.heavyModelNote('small', 6.4, 12282), '', '放得下的模型沒有提醒');
   eq(core.heavyModelNote('x', 21, 0), '', '沒有顯示卡資料時不提醒');
   eq(core.heavyModelNote('x', undefined, 12282), '', '不知道模型大小時不提醒');
+  const cat = { models: [{ name: 'a', chatNumCtx: 65536, chatMaxNumCtx: 131072 }, { name: 'b' }], agentVariants: [{ name: 'b-agent', numCtx: 65536, fallbackNumCtx: 32768 }] };
+  eq(core.modelContext(cat, 'a'), { base: 65536, max: 131072, send: true }, '目錄有設定的模型');
+  eq(core.modelContext(cat, 'a:latest').send, true, ':latest 也算同一個');
+  eq(core.modelContext(cat, 'b'), { base: 16384, max: 32768, send: false }, '沒設定的模型用預設，可以加大到 32K');
+  eq(core.modelContext(cat, 'b', 8192).base, 8192, '已載入時用實際長度');
+  eq(core.modelContext(cat, 'b-agent'), { base: 32768, max: 32768, send: false }, 'Agent 版本用自己的長度');
+  eq(core.modelContext(null, 'zzz').base, 16384, '沒有目錄');
+  eq(core.pickContext(16384, 65536, 20000), 32768, '不夠時加倍');
+  eq(core.pickContext(16384, 65536, 500000), 65536, '不超過上限');
+  eq(core.pickContext(16384, 65536, 100), 16384, '夠用就不變');
+  eq(core.pickContext(16384, 40000, 39000), 40000, '最後一級是上限');
+  eq(core.compactCut([100, 100, 100, 100], 1000), 0, '用量不到八成不濃縮');
+  eq(core.compactCut([900, 900], 1000), 0, '訊息太少不濃縮');
+  eq(core.compactCut([300, 300, 300, 100, 100, 100], 1000), 3, '保留最近約三成五');
+  eq(core.compactCut([300, 300, 300, 900], 1000), 3, '最後一則很大也保留');
+  eq(core.compactCut([900, 50, 50, 50], 1000), 0, '只能濃縮一則時不做');
+  const bigMsg = n => ({ role: "user", content: "x".repeat(n) });
+  eq(core.summaryChunks([bigMsg(100), bigMsg(100)], 1000).length, 1, '放得下就一批');
+  eq(core.summaryChunks([bigMsg(600), bigMsg(600), bigMsg(600)], 1000).map(c => c.length).join(','), '1,1,1', '放不下就分批');
+  eq(core.summaryChunks([bigMsg(300), bigMsg(300), bigMsg(600)], 1000).map(c => c.length).join(','), '2,1', '依大小分批、順序不變');
+  eq(core.summaryChunks([bigMsg(50000)], 1000).length, 1, '單則很大也自己一批');
+  eq(core.summaryChunks([], 1000).length, 0, '沒有訊息就沒有批次');
+  const req = core.summaryRequest([{ role: 'user', content: '問題' }, { role: 'assistant', content: 'x'.repeat(9000) }], '舊摘要', 100000);
+  ok(req.indexOf('舊摘要') > 0 && req.indexOf('【使用者】\n問題') > 0 && req.indexOf('中間省略') > 0 && req.length < 7500, '摘要請求：合併舊摘要、長訊息只留頭尾');
+  ok(core.summaryRequest([{ role: 'user', content: 'a'.repeat(500) }, { role: 'user', content: 'tail' }], '', 100).indexOf('更早的內容省略') > 0, '摘要請求超過上限時去掉最前面');
+  eq([core.replyReserve(16384), core.replyReserve(16384, true), core.replyReserve(131072, true), core.replyReserve(4096, true)], [6554, 9830, 24000, 4000], '思考時多留空間');
 }
 
 console.log(failed ? failed + ' FAILED' : 'ALL PASSED');

@@ -227,10 +227,11 @@ static async Task Proxy(HttpContext ctx, IHttpClientFactory factory)
         var tracker = ctx.RequestServices.GetRequiredService<ActivityTracker>();
         var owner = ActivityTracker.OwnerOf(ctx, ctx.RequestServices.GetRequiredService<GatewayOptions>());
         var model = await ActivityTracker.PeekModelAsync(ctx.Request, ctx.RequestAborted);
-        if (kind == "chat" && model.Length > 0 && ActivityTracker.WantsQueue(ctx.Request))
+        if (kind == "chat" && model.Length > 0)
         {
-            // 使用者選了「禮讓排隊」：別人正在用不同的模型時，等對方結束才把請求送給 Ollama
-            try { activity = await tracker.BeginQueuedAsync(owner, model, kind, ctx.RequestAborted); }
+            // 使用者選了「禮讓排隊」：別人正在用不同的模型時，等對方結束才把請求送給 Ollama。
+            // 沒選的人只在別人正在用獨佔的大模型（模型目錄的 exclusive）時才要等；不用等的時候這裡馬上就回來
+            try { activity = await tracker.BeginQueuedAsync(owner, model, kind, ctx.RequestAborted, voluntary: ActivityTracker.WantsQueue(ctx.Request)); }
             catch (OperationCanceledException) { return; } // 等待中使用者按了停止
         }
         else activity = tracker.Begin(owner, model, kind);

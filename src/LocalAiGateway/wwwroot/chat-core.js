@@ -346,9 +346,35 @@ export function fitHistory(history, budget, skip, fixedTokens) {
   return { messages: messages, skip: skip, clipped: clipped };
 }
 
-/** 留給回答（含思考）的空間：上下文的四成，最少 3000、最多 12000 token。 */
-export function replyReserve(contextLength) {
-  return Math.round(Math.min(12000, Math.max(3000, contextLength * 0.4)));
+/**
+ * 留給回答（含思考）的空間：上下文的四成，最少 3000、最多 12000 token。
+ * 開了思考（think）時留六成、最多 24000：思考的內容也算在回答裡，空間不夠會在思考到一半時中斷。
+ */
+export function replyReserve(contextLength, think) {
+  return think
+    ? Math.round(Math.min(24000, Math.max(4000, contextLength * 0.6)))
+    : Math.round(Math.min(12000, Math.max(3000, contextLength * 0.4)));
+}
+
+/**
+ * 這個模型在網頁上用多大的上下文。catalog 是模型目錄（models.json），loaded 是 Ollama 回報目前載入的長度（可省略）。
+ * 回傳 { base, max, send }：base 是平常用的長度；max 是不夠時最多加大到多少；
+ * send 表示每次請求都要帶上 num_ctx（目錄有設定 chatNumCtx 的模型，讓所有人用同一個長度，不會互相重新載入）。
+ */
+export function modelContext(catalog, name, loaded) {
+  var n = String(name || '').replace(/:latest$/, '');
+  var m = ((catalog && catalog.models) || []).filter(function (x) { return x.name === n; })[0];
+  if (m && m.chatNumCtx) return { base: m.chatNumCtx, max: Math.max(m.chatNumCtx, m.chatMaxNumCtx || 0), send: true };
+  var v = ((catalog && catalog.agentVariants) || []).filter(function (x) { return x.name === n; })[0];
+  var base = loaded || (v && v.numCtx ? Math.min(v.numCtx, v.fallbackNumCtx || v.numCtx) : 16384);
+  return { base: base, max: Math.max(base, (v && v.maxNumCtx) || 32768), send: false };
+}
+
+/** 需要 need 個 token 時用多大的上下文：從 current 開始每次加倍，最多到 max。 */
+export function pickContext(current, max, need) {
+  var c = current;
+  while (c < need && c < max) c = Math.min(max, c * 2);
+  return c;
 }
 
 // ---------- 附加資料夾 ----------
@@ -967,4 +993,63 @@ export function heavyModelNote(name, sizeGB, gpuTotalMB) {
   if (!(size > 0) || !(total > 0) || size <= total * 0.9) return '';
   return '「' + name + '」約 ' + size.toFixed(0) + ' GB，比顯示卡記憶體（' + total.toFixed(0) + ' GB）大：一部分會在 CPU 上執行，載入要等約半分鐘，而且會把其他模型擠出顯示卡。' +
     '建議只在一個人使用、主力模型處理不好的難題時用它。';
+}
+
+// ---------- 對話太長時：把較早的內容濃縮成摘要 ----------
+
+export var SUMMARY_SYSTEM_PROMPT = '你負責把一段很長的對話整理成「交接摘要」，讓接手的助理不看原文也能繼續工作。用繁體中文、條列式，依序寫：\n' +
+  '1. 使用者的目標與要求（包含他明確說過的偏好與限制）\n' +
+  '2. 已經完成的事（改了哪些檔案、做了什麼）\n' +
+  '3. 做過的決定與原因\n' +
+  '4. 重要的事實：使用者要你記住的事、名稱、代號、日期、數字、檔名、路徑、函式名稱、設定值、錯誤訊息、關鍵的程式片段（要原樣保留，不可以改寫或自己補）\n' +
+  '5. 還沒完成或接下來要做的事\n' +
+  '只寫對話裡真的出現過的內容，不要推測，也不要寫開場白或結語。';
+
+/** 把要濃縮的訊息寫成逐字稿；太長時每則只留頭尾，整份超過 maxChars 時去掉最前面的。previous 是上一次的摘要。 */
+export function summaryRequest(messages, previous, maxChars) {
+  var parts = (messages || []).map(function (m) {
+    var text = String(m.content || '');
+    if (text.length > 6000) text = text.slice(0, 3500) + '\n…（中間省略）…\n' + text.slice(-2000);
+    return (m.role === 'user' ? '【使用者】' : '【助理】') + '\n' + text;
+  });
+  var body = parts.join('\n\n');
+  if (body.length > maxChars) body = '…（更早的內容省略）…\n' + body.slice(body.length - maxChars);
+  return (previous ? '這段對話之前已經整理過一次，上一份摘要如下，請把它和後面的新內容合併成一份：\n' + previous + '\n\n' : '') +
+    '以下是要整理的對話：\n\n' + body + '\n\n請寫出交接摘要。';
+}
+
+/**
+ * 要濃縮的訊息一次放不下時分成幾批（每批的逐字稿約 maxChars 以內），一批一批接著前一份摘要整理，
+ * 才不會把最前面的內容丟掉（2026-12-30 實測：只留後段時，使用者一開始交代的代號與日期不見了，模型就自己編）。
+ */
+export function summaryChunks(messages, maxChars) {
+  var chunks = [];
+  var cur = [];
+  var size = 0;
+  (messages || []).forEach(function (m) {
+    var len = Math.min(String(m.content || '').length, 5600) + 10;
+    if (cur.length && size + len > maxChars) { chunks.push(cur); cur = []; size = 0; }
+    cur.push(m);
+    size += len;
+  });
+  if (cur.length) chunks.push(cur);
+  return chunks;
+}
+
+/**
+ * 對話用掉太多空間時，決定要把前面幾則濃縮掉。tokens 是每則訊息的估計 token 數（已乘上校正比例），budget 是可用空間。
+ * 用量不到八成、或訊息太少時回傳 0；否則回傳要濃縮的則數：最近的訊息保留到約佔三成五的空間，最後一則一定保留。
+ */
+export function compactCut(tokens, budget) {
+  var total = tokens.reduce(function (a, b) { return a + b; }, 0);
+  if (tokens.length < 4 || total <= budget * 0.8) return 0;
+  var keep = 1;
+  var sum = tokens[tokens.length - 1];
+  for (var i = tokens.length - 2; i >= 0; i--) {
+    if (sum + tokens[i] > budget * 0.35) break;
+    sum += tokens[i];
+    keep++;
+  }
+  var cut = tokens.length - keep;
+  return cut >= 2 ? cut : 0;
 }

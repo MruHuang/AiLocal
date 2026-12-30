@@ -229,7 +229,8 @@ export function downloadText(fileName, text, type) {
 
 /** 模型目錄（models.json）；取不到時回傳空目錄。 */
 export function loadCatalog(settings) {
-  return fetchJson(settings, '/gateway/catalog').then(function (c) {
+  // 加上時間參數：這個回應沒有快取標頭，瀏覽器會自己猜可以沿用多久，目錄更新後會拿到舊的（2026-12-30 遇到）
+  return fetchJson(settings, '/gateway/catalog?t=' + Date.now()).then(function (c) {
     return c && Array.isArray(c.models) ? c : { models: [] };
   }, function () { return { models: [] }; });
 }
@@ -319,6 +320,8 @@ function postChat(settings, payload, signal) {
 export function streamChat(settings, req, onDelta) {
   var payload = { model: req.model, messages: req.messages, stream: true, options: {} };
   if (typeof req.temperature === 'number' && !isNaN(req.temperature)) payload.options.temperature = req.temperature;
+  // 指定上下文長度（模型目錄的 chatNumCtx，或對話不夠用時加大）；和目前載入的不同時 Ollama 會重新載入模型
+  if (req.numCtx > 0) payload.options.num_ctx = req.numCtx;
   if (req.think === true || req.think === false) payload.think = req.think;
   if (req.tools && req.tools.length) payload.tools = req.tools;
 

@@ -3,6 +3,13 @@ import {
   streamChat, renderMarkdown, splitThink, copyText, downloadText, tokensPerSecond, markNav, fetchJson
 } from './common.js';
 import * as core from './stats-core.js';
+import { modelContext } from './chat-core.js';
+
+/** 模型目錄替這個模型設定了網頁用的上下文長度時帶上它，和對話頁用同一個長度（不同的話 Ollama 會重新載入模型）。 */
+function numCtxFor(model) {
+  var info = modelContext(state.catalog, model);
+  return info.send ? info.base : 0;
+}
 
 var XLSX_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
 var XLSX_SRI = 'sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT';
@@ -1067,6 +1074,7 @@ function lookupWeb(tables, question, model, signal) {
   els.aiNote.textContent = '🌐 正在決定要查什麼…';
   return streamChat(state.settings, {
     model: model,
+    numCtx: numCtxFor(model),
     messages: [{ role: 'system', content: core.LOOKUP_SYSTEM_PROMPT }, { role: 'user', content: core.buildLookupPrompt(tables, question) }],
     think: els.chkThink.disabled ? undefined : false,
     temperature: 0,
@@ -1200,6 +1208,7 @@ function runChat(question) {
     els.aiNote.textContent = '分析中…（第一次載入模型需要一點時間）';
     return streamChat(state.settings, {
       model: model,
+      numCtx: numCtxFor(model),
       messages: state.messages,
       think: els.chkThink.disabled ? undefined : els.chkThink.checked,
       temperature: 0.3,

@@ -11,6 +11,77 @@ public sealed class OllamaApi(IHttpClientFactory factory, ActivityTracker activi
     // 以「名稱@digest」快取模型能力，模型更新後 digest 會變，自動重新查詢
     private readonly ConcurrentDictionary<string, string[]> _capabilities = new();
 
+    // 模型目錄（models.json）裡替網頁設定的上下文長度；檔案有變動時重新讀
+    private static readonly object CatalogLock = new();
+    private static DateTime _catalogStamp;
+    private static Dictionary<string, int> _chatNumCtx = new(StringComparer.OrdinalIgnoreCase);
+    private static HashSet<string> _exclusive = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 模型目錄的 chatNumCtx：網頁對話用這個上下文長度。閘道自己發出的請求（統計報告、旅遊剪輯）也至少用這麼大，
+    /// 否則同一個模型兩種長度，Ollama 每換一次就要重新載入。目錄沒有設定時回傳 0。
+    /// </summary>
+    public static int CatalogNumCtx(string model)
+    {
+        lock (CatalogLock)
+        {
+            LoadCatalog();
+            return _chatNumCtx.TryGetValue(Bare(model), out var ctx) ? ctx : 0;
+        }
+    }
+
+    /// <summary>
+    /// 模型目錄標了 exclusive 的模型（比顯示卡大，執行時別的模型一載入兩邊都會變慢），以及它們的 Agent 版本：
+    /// 有人正在用的時候，其他使用者的對話請求一律排隊（ActivityTracker）。
+    /// </summary>
+    public static bool CatalogExclusive(string model)
+    {
+        lock (CatalogLock)
+        {
+            LoadCatalog();
+            return _exclusive.Contains(Bare(model));
+        }
+    }
+
+    private static string Bare(string model) => model.EndsWith(":latest", StringComparison.OrdinalIgnoreCase) ? model[..^7] : model;
+
+    // 呼叫前要先鎖住 CatalogLock
+    private static void LoadCatalog()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "models.json");
+        try
+        {
+            var stamp = File.GetLastWriteTimeUtc(path);
+            if (stamp == _catalogStamp) return;
+            var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var exclusive = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (File.Exists(path))
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(path),
+                    new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+                if (doc.RootElement.TryGetProperty("models", out var models) && models.ValueKind == JsonValueKind.Array)
+                    foreach (var m in models.EnumerateArray())
+                    {
+                        if (!m.TryGetProperty("name", out var n) || n.ValueKind != JsonValueKind.String) continue;
+                        if (m.TryGetProperty("chatNumCtx", out var c) && c.TryGetInt32(out var value) && value > 0) map[n.GetString()!] = value;
+                        if (m.TryGetProperty("exclusive", out var x) && x.ValueKind == JsonValueKind.True) exclusive.Add(n.GetString()!);
+                    }
+                if (doc.RootElement.TryGetProperty("agentVariants", out var variants) && variants.ValueKind == JsonValueKind.Array)
+                    foreach (var v in variants.EnumerateArray())
+                        if (v.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String &&
+                            v.TryGetProperty("from", out var f) && f.ValueKind == JsonValueKind.String && exclusive.Contains(f.GetString()!))
+                            exclusive.Add(n.GetString()!);
+            }
+            _chatNumCtx = map;
+            _exclusive = exclusive;
+            _catalogStamp = stamp;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            // 讀不到目錄：維持上一次的內容
+        }
+    }
+
     public sealed record ModelInfo(string Name, double SizeGB, string? Family, string? ParameterSize, string[] Capabilities);
 
     public async Task<List<ModelInfo>> ListModelsAsync(CancellationToken ct)
@@ -77,7 +148,7 @@ public sealed class OllamaApi(IHttpClientFactory factory, ActivityTracker activi
             ["messages"] = JsonSerializer.SerializeToNode(messages),
             ["stream"] = false,
             ["think"] = false,
-            ["options"] = new JsonObject { ["temperature"] = temperature, ["num_ctx"] = numCtx }
+            ["options"] = new JsonObject { ["temperature"] = temperature, ["num_ctx"] = Math.Max(numCtx, CatalogNumCtx(model)) }
         };
         if (format is not null) body["format"] = format.DeepClone();
 

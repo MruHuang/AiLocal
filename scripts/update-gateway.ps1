@@ -64,9 +64,26 @@ try {
     Log '停止服務並更新檔案 …'
     Stop-Service $ServiceName -Force
     (Get-Service $ServiceName).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
-    Start-Sleep -Seconds 1
-    Get-ChildItem $buildDir -Force | Where-Object { $_.Name -ne 'appsettings.Production.json' } |
-        Copy-Item -Destination $gatewayDir -Recurse -Force
+    # 服務回報已停止後，程式可能還沒真的結束（有桌面版或 AiLocalSync 連著時，關閉連線要一點時間），執行檔會被鎖住：
+    # 等它結束，10 秒後還在就強制結束（2026-12-30 遇到過，換檔換到一半失敗）
+    $exePath = Join-Path $gatewayDir 'LocalAiGateway.exe'
+    for ($i = 0; $i -lt 20; $i++) {
+        $left = @(Get-Process -Name 'LocalAiGateway' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exePath })
+        if ($left.Count -eq 0) { break }
+        if ($i -ge 10) { $left | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } }
+        Start-Sleep -Seconds 1
+    }
+    $copied = $false
+    for ($try = 1; -not $copied; $try++) {
+        try {
+            Get-ChildItem $buildDir -Force | Where-Object { $_.Name -ne 'appsettings.Production.json' } |
+                Copy-Item -Destination $gatewayDir -Recurse -Force
+            $copied = $true
+        } catch {
+            if ($try -ge 5) { throw }
+            Start-Sleep -Seconds 2
+        }
+    }
     Start-Service $ServiceName
 
     # 3. 確認服務有回應

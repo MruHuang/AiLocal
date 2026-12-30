@@ -5,8 +5,9 @@ public static class CatalogEndpoints
 {
     public static void MapCatalogEndpoints(this WebApplication app)
     {
-        app.MapGet("/gateway/catalog", () =>
+        app.MapGet("/gateway/catalog", (HttpContext ctx) =>
         {
+            ctx.Response.Headers.CacheControl = "no-cache"; // 目錄更新後要馬上生效，不讓瀏覽器沿用舊的
             var path = Path.Combine(AppContext.BaseDirectory, "models.json");
             return File.Exists(path)
                 ? Results.File(path, "application/json; charset=utf-8")
