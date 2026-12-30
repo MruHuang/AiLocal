@@ -271,14 +271,13 @@ public sealed partial class AppService(IReadOnlyList<CheckFolder> folders, Actio
     {
         try
         {
+            var needInstall = false;
             var package = Path.Combine(rootPath, "package.json");
             if (File.Exists(package) && new FileInfo(package).Length < 1024 * 1024)
             {
                 using var doc = JsonDocument.Parse(File.ReadAllText(package), new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
                 var json = doc.RootElement;
-                var needInstall = !Directory.Exists(Path.Combine(rootPath, "node_modules")) &&
-                    json.ValueKind == JsonValueKind.Object && json.TryGetProperty("dependencies", out var deps) &&
-                    deps.ValueKind == JsonValueKind.Object && deps.EnumerateObject().Any();
+                needInstall = NeedsInstall(rootPath, json);
                 var script = json.ValueKind == JsonValueKind.Object && json.TryGetProperty("scripts", out var scripts) && scripts.ValueKind == JsonValueKind.Object &&
                     scripts.TryGetProperty("start", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString()!.Trim() : "";
                 // 最常見的「node 檔名」直接執行 node，不經過 npm 與 cmd.exe
@@ -291,7 +290,7 @@ public sealed partial class AppService(IReadOnlyList<CheckFolder> folders, Actio
             }
             // 沒有 package.json 時只認 server.*：app.js、index.js 很可能是給瀏覽器用的
             foreach (var name in new[] { "server.js", "server.mjs", "server.cjs" })
-                if (File.Exists(Path.Combine(rootPath, name))) return new AppStart("node", "node", [name], false);
+                if (File.Exists(Path.Combine(rootPath, name))) return new AppStart("node", "node", [name], needInstall);
             foreach (var name in new[] { "app.py", "server.py", "main.py" })
                 if (File.Exists(Path.Combine(rootPath, name))) return new AppStart("python", "python", [name], false);
             var web = WebProjects(rootPath).FirstOrDefault();
@@ -300,6 +299,66 @@ public sealed partial class AppService(IReadOnlyList<CheckFolder> folders, Actio
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { /* 讀不到就當成看不出來 */ }
         return null;
     }
+
+    /// <summary>安裝成功後記下當時的套件清單（雜湊），之後 package.json 的套件有變才重新安裝。</summary>
+    public const string InstallMarker = ".ailocal-installed";
+
+    /// <summary>dependencies 與 devDependencies 的內容雜湊；兩個都沒有東西時是 null（不用安裝）。</summary>
+    public static string? DependencyHash(JsonElement package)
+    {
+        if (package.ValueKind != JsonValueKind.Object) return null;
+        var parts = new List<string>();
+        foreach (var section in new[] { "dependencies", "devDependencies" })
+            if (package.TryGetProperty(section, out var deps) && deps.ValueKind == JsonValueKind.Object)
+                foreach (var d in deps.EnumerateObject())
+                    parts.Add(section + "\n" + d.Name + "\n" + (d.Value.ValueKind == JsonValueKind.String ? d.Value.GetString() : d.Value.GetRawText()));
+        if (parts.Count == 0) return null;
+        parts.Sort(StringComparer.Ordinal);
+        return Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", parts)))).ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// 要不要先 npm install：沒有 node_modules；上次是這個程式裝的而套件清單變了；
+    /// 或 node_modules 裡沒有任何「裝完了」的記號（上次裝到一半失敗）。使用者自己用 npm、yarn、pnpm 裝好的不動。
+    /// </summary>
+    private static bool NeedsInstall(string rootPath, JsonElement package)
+    {
+        var hash = DependencyHash(package);
+        if (hash is null) return false;
+        var modules = Path.Combine(rootPath, "node_modules");
+        if (!Directory.Exists(modules)) return true;
+        var marker = Path.Combine(modules, InstallMarker);
+        if (File.Exists(marker)) return File.ReadAllText(marker).Trim() != hash;
+        return !new[] { ".package-lock.json", ".yarn-integrity", ".modules.yaml" }.Any(f => File.Exists(Path.Combine(modules, f)));
+    }
+
+    private static void MarkInstalled(string rootPath)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(rootPath, "package.json")), new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+            var modules = Path.Combine(rootPath, "node_modules");
+            if (DependencyHash(doc.RootElement) is { } hash && Directory.Exists(modules)) File.WriteAllText(Path.Combine(modules, InstallMarker), hash);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { /* 記不下來就下次再裝一次 */ }
+    }
+
+    /// <summary>npm install 失敗時，把最常見的原因換成看得懂的一句話（給使用者，也給模型）。</summary>
+    public static string InstallFailureHint(string output)
+    {
+        if (output.Contains("gyp ERR", StringComparison.OrdinalIgnoreCase) || output.Contains("node-gyp", StringComparison.OrdinalIgnoreCase))
+            return "：有套件要在這台電腦上編譯（需要 Python 與 C++ 編譯工具），這台沒有。請改用不需要編譯的做法——資料庫用 Node.js 內建的 node:sqlite（不要 better-sqlite3、sqlite3），密碼雜湊用內建的 node:crypto（不要 bcrypt）——並把那個套件從 package.json 拿掉";
+        if (NetworkError().IsMatch(output))
+            return "：連不到 npm 的下載站（registry.npmjs.org），請檢查網路或公司的防火牆";
+        if (output.Contains("E404", StringComparison.Ordinal) || output.Contains("ETARGET", StringComparison.Ordinal))
+            return "：package.json 裡有不存在的套件名稱或版本，請修正";
+        if (output.Contains("EJSONPARSE", StringComparison.Ordinal))
+            return "：package.json 的格式有錯";
+        return "";
+    }
+
+    [GeneratedRegex(@"\b(ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT_IN_CHAIN)\b")]
+    private static partial Regex NetworkError();
 
     private static string? SafeRelative(string rootPath, string relative)
     {
@@ -369,6 +428,9 @@ public sealed partial class AppService(IReadOnlyList<CheckFolder> folders, Actio
             info["running"] = true;
             info["port"] = app.Port;
             info["url"] = $"http://localhost:{app.Port}";
+            // 伺服器執行中印出的錯誤（例如某個 API 一呼叫就丟例外）：頁面檢查看不到，交給網頁端判斷要不要告訴模型
+            var stderr = AnsiEscape().Replace(CommandRunner.Decode(app.Stderr.ToArray()), "").Replace("\r\n", "\n").Trim();
+            if (stderr.Length > 0) info["stderr"] = Relativize(CommandRunner.KeepEnds(stderr, 3000), folder.Root.Path);
         }
         return info;
     }
@@ -422,15 +484,18 @@ public sealed partial class AppService(IReadOnlyList<CheckFolder> folders, Actio
             if (start.NeedsNpmInstall)
             {
                 var npm = CommandRunner.ResolveExecutable("npm", root) ?? throw new SyncException("missing_runtime", "這台電腦找不到 npm");
-                log($"專案「{folder.Root.Name}」第一次啟動：npm install");
+                log($"專案「{folder.Root.Name}」安裝套件：npm install");
                 var install = await CommandRunner.RunAsync(npm, ["install", "--no-audit", "--no-fund"], root, TimeSpan.FromMinutes(5), MaxOutput, ct);
                 if (install.Canceled) throw new OperationCanceledException(ct);
                 if (install.StartError is not null || install.TimedOut || install.ExitCode != 0)
                 {
-                    result["message"] = "安裝套件（npm install）沒有成功" + (install.TimedOut ? "：超過 5 分鐘" : "");
-                    result["output"] = install.Output;
+                    result["message"] = "安裝套件（npm install）沒有成功" + (install.TimedOut ? "：超過 5 分鐘" : InstallFailureHint(install.Output));
+                    // 清理失敗的警告一次好幾十行，會把真正的錯誤擠掉
+                    result["output"] = Relativize(string.Join('\n', install.Output.Split('\n').Where(l => !l.StartsWith("npm warn cleanup", StringComparison.OrdinalIgnoreCase))), root);
                     return result;
                 }
+                MarkInstalled(root);
+                result["installed"] = true;
             }
 
             var command = start.Command == start.Runtime ? runtime.Executable! : CommandRunner.ResolveExecutable(start.Command, root)

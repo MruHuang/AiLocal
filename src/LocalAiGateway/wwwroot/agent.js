@@ -3,7 +3,7 @@
 import { syncRead, syncWrite, syncChecksInfo, syncRunChecks, syncAppInfo, syncStartApp } from './sync-folder.js';
 import { findCheckPages, runPageCheck } from './folder.js';
 import {
-  cleanToolPath, resolveToolPath, folderTree, sliceLines, applyEdit, grepLines, folderSkipReason,
+  serverErrorNote, cleanToolPath, resolveToolPath, folderTree, sliceLines, applyEdit, grepLines, folderSkipReason,
   checkProblems, unmetExpectations, planSyncChecks, syncCheckProblems, syncCheckSummary, stackAdvice
 } from './chat-core.js';
 
@@ -214,6 +214,15 @@ export function createAgentSession(folder, opts) {
           return syncRunChecks(folder, plan, opts.signal).then(function (res) {
             problems.push(syncCheckProblems(res.results, pages.length ? '' : opts.expect));
             did.push(syncCheckSummary(res.results));
+          });
+        }).then(function () {
+          // 伺服器印出的錯誤：同一份只報一次（程式沒改就不會重新啟動，舊的錯誤訊息還在）
+          if (!app) return;
+          return syncAppInfo(folder).then(function (info) {
+            var note = serverErrorNote(info && info.stderr);
+            if (!note || note === session.stderrNote) return;
+            session.stderrNote = note;
+            problems.push(note);
           });
         }).then(function () {
           session.dirty = false;

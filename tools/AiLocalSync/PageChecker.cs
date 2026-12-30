@@ -245,13 +245,13 @@ public static class PageChecker
                     if (Str(p, "requestId") is { } id && p.TryGetProperty("request", out var r) && Str(r, "url") is { } u) requests[id] = u;
                     break;
                 case "Network.responseReceived":
-                    if (p.TryGetProperty("response", out var resp) && resp.TryGetProperty("status", out var st) && st.TryGetInt32(out var status) && status >= 400)
+                    if (p.TryGetProperty("response", out var resp) && resp.TryGetProperty("status", out var st) && st.TryGetInt32(out var status) && status >= 400 && !IsBrowserFavicon(Str(resp, "url")))
                         Add(failed, new JsonObject { ["url"] = Cut(Str(resp, "url")), ["status"] = status, ["statusText"] = Cut(Str(resp, "statusText")), ["resourceType"] = Str(p, "type") });
                     break;
                 case "Network.loadingFailed":
                     var failedUrl = Str(p, "requestId") is { } fid && requests.TryGetValue(fid, out var known) ? known : "";
                     var canceled = p.TryGetProperty("canceled", out var c) && c.ValueKind == JsonValueKind.True;
-                    if (!canceled && !blockedUrls.ContainsKey(failedUrl))
+                    if (!canceled && !blockedUrls.ContainsKey(failedUrl) && !IsBrowserFavicon(failedUrl))
                         Add(failed, new JsonObject { ["url"] = Cut(failedUrl), ["error"] = Cut(Str(p, "errorText")), ["resourceType"] = Str(p, "type") });
                     break;
                 case "Runtime.exceptionThrown":
@@ -396,6 +396,10 @@ public static class PageChecker
 
     private static JsonElement? FirstFrame(JsonElement stackTrace) =>
         stackTrace.TryGetProperty("callFrames", out var frames) && frames.ValueKind == JsonValueKind.Array && frames.GetArrayLength() > 0 ? frames[0] : null;
+
+    /// <summary>瀏覽器自己會去要的 /favicon.ico：網站沒準備圖示不算頁面有問題。</summary>
+    public static bool IsBrowserFavicon(string? url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var u) && u.AbsolutePath.Equals("/favicon.ico", StringComparison.OrdinalIgnoreCase);
 
     private static string? Str(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;

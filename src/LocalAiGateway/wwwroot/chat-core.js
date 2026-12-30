@@ -1073,6 +1073,17 @@ export function versionAtLeast(a, b) {
  * 目標是完全不會寫程式的人也能用：不要求安裝東西、不用外部套件與資料庫伺服器、資料庫用 SQLite。
  * 不限制語言——使用者指定就照他的；沒指定時用電腦上已經有的，都沒有就用 Node.js（工具會自動下載免安裝版）。
  */
+/**
+ * 伺服器執行中印到錯誤輸出的內容裡有沒有真的錯誤（例外、Traceback）；有就回傳要告訴模型的說明，沒有回傳空字串。
+ * 只看得出「像錯誤的字」：Python 的 http.server 會把每個請求都寫到錯誤輸出，那些不算。
+ */
+export function serverErrorNote(stderr) {
+  var t = String(stderr || '').trim();
+  if (!t || !/[A-Za-z]*(Error|Exception)\b|Traceback \(most recent call last\)|Unhandled/.test(t)) return '';
+  return '伺服器執行時印出了錯誤（頁面呼叫 API、或使用者操作網站時發生的；頁面剛載入時看不出來）。請依訊息修正程式：\n```\n' +
+    (t.length > 2500 ? '…' + t.slice(-2500) : t) + '\n```';
+}
+
 export function stackAdvice(app) {
   if (!app || !app.runtimes) return '';
   var r = app.runtimes;
@@ -1090,7 +1101,8 @@ export function stackAdvice(app) {
   } else {
     lines.push('- 這台電腦還沒有 Node.js、Python 或 .NET：先請使用者安裝其中一個（建議 Node.js）。');
   }
-  lines.push('- 不要用需要另外安裝的套件與資料庫伺服器（不要 express、flask、MySQL、MongoDB 這些），只用語言內建的功能；不要請使用者打任何指令。');
+  lines.push('- 使用者點名要用某個套件或框架（例如「用 express」「用 vite」）、或資料夾裡原本就有 package.json 時，一定照他的：把套件寫進 package.json 的 dependencies（加上 "scripts": { "start": "node server.js" }），不用自己安裝，啟動時會自動執行 npm install。只有需要在電腦上編譯的套件不要用（better-sqlite3、sqlite3、bcrypt），改用內建的 node:sqlite、node:crypto。用 express 時要先 app.use(express.json()) 才讀得到 req.body。');
+  lines.push('- 使用者沒有點名時：不要用需要另外安裝的套件與資料庫伺服器（不要自己決定用 express、flask、MySQL、MongoDB 這些），只用語言內建的功能。不管哪一種都不要請使用者打任何指令。');
   lines.push('- 資料庫用 SQLite，資料檔 data.db 放在專案資料夾，啟動時用 CREATE TABLE IF NOT EXISTS 建好資料表。');
   if (has('node') && !versionAtLeast(r.node.version, '22.13.0')) {
     lines.push('- Node.js：這台的版本（' + r.node.version + '）沒有內建 SQLite。伺服器寫在 server.js，用內建的 node:http；資料改存在 data.json（用 fs 讀寫整個檔案）。');
@@ -1098,7 +1110,7 @@ export function stackAdvice(app) {
     lines.push('- Node.js：伺服器寫在 server.js（CommonJS，用 require），用內建的 node:http 與 node:sqlite。node:sqlite 的用法：' +
       "const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync('data.db'); db.exec('CREATE TABLE IF NOT EXISTS …'); " +
       "db.prepare('INSERT INTO t (a, b) VALUES (?, ?)').run(a, b); db.prepare('SELECT * FROM t').all(); db.prepare('SELECT * FROM t WHERE id = ?').get(id);。" +
-      '不要寫 package.json。');
+      '使用者沒有點名套件時不要寫 package.json。');
   }
   lines.push('- Python：伺服器寫在 app.py，用內建的 http.server 與 sqlite3，不要用 pip 安裝的套件。');
   lines.push('- .NET：ASP.NET Core minimal API，資料庫用 Microsoft.Data.Sqlite 套件。');

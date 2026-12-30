@@ -360,7 +360,10 @@ eq(syncCheckSummary([{ name: 'dotnet-build', passed: true, durationMs: 2300 }, {
 
 // ---------- 需要伺服器與資料庫的專案：技術選擇的指引 ----------
 {
-  const { stackAdvice, versionAtLeast } = await import('../src/LocalAiGateway/wwwroot/chat-core.js');
+  const { stackAdvice, versionAtLeast, serverErrorNote } = await import('../src/LocalAiGateway/wwwroot/chat-core.js');
+  ok(serverErrorNote("TypeError: Cannot destructure property 'name' of 'req.body' as it is undefined.\n    at server.js:26:11").includes('req.body'), '伺服器錯誤：例外');
+  ok(serverErrorNote('Traceback (most recent call last):\n  File "app.py", line 3').includes('app.py'), '伺服器錯誤：Python');
+  ok(serverErrorNote('127.0.0.1 - - [30/Dec/2026 10:00:00] "GET /x HTTP/1.1" 404 -') === '' && serverErrorNote('') === '' && serverErrorNote(null) === '', '伺服器錯誤：一般的請求紀錄不算');
   ok(versionAtLeast('22.13.0', '22.13.0') && versionAtLeast('24.1', '22.13.0') && !versionAtLeast('22.9.0', '22.13.0') && !versionAtLeast('', '1'), '版本比較');
   eq(stackAdvice(null), '', '工具沒有回報環境時不加指引');
   const none = stackAdvice({ canInstallNode: true, runtimes: { node: { available: false }, python: { available: false }, dotnet: { available: false } } });
