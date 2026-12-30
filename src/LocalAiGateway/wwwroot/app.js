@@ -563,6 +563,8 @@ function renderActivityHint(state, els, data) {
 function renderPower(state, els, p) {
   state.power = p;
   els.powerBox.hidden = !state.isLocal;
+  var keysLink = document.getElementById('keysLink');
+  if (keysLink) keysLink.hidden = !state.isLocal;
   els.powerBox.classList.toggle('paused', p.paused);
   els.powerBox.classList.toggle('running', !p.paused && p.ollamaRunning);
   var sub = '';

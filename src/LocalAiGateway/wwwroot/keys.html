@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>API Key 管理 - AiLocal</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="AiLocal">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#171a21" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <nav class="app-nav" aria-label="功能">
+    <span class="brand">AiLocal</span>
+    <a href="index.html">對話</a>
+    <a href="travel.html">旅遊剪輯</a>
+    <a href="stats.html">統計分析</a>
+  </nav>
+  <main class="page">
+    <div class="guide">
+      <h1>API Key 管理</h1>
+      <p class="lead">產生 Key、查看每一組，並記下是給誰或哪個程式用的。只有在伺服器這台電腦上用 <code>http://localhost:8686</code> 開啟才能使用；變更立即生效，不用重新啟動服務。</p>
+
+      <div id="blocked" class="card" hidden>
+        <p id="blockedText"></p>
+      </div>
+
+      <div id="manage" hidden>
+        <form class="card" id="formNew">
+          <label>給誰用（備註，可以之後再改）
+            <input type="text" id="newNote" maxlength="200" autocomplete="off" placeholder="例如：小明的筆電、公司報表排程">
+          </label>
+          <button type="submit" class="btn primary" id="btnNew">＋ 產生新的 Key</button>
+          <span class="note" id="newResult" role="status" aria-live="polite"></span>
+        </form>
+
+        <h2>目前的 Key</h2>
+        <p class="note" id="summary" role="status" aria-live="polite"></p>
+        <div class="table-wrap">
+          <table class="keys">
+            <thead>
+              <tr><th scope="col">編號</th><th scope="col">給誰用</th><th scope="col">Key</th><th scope="col">最後使用</th><th scope="col">操作</th></tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+
+        <h2>說明</h2>
+        <ul>
+          <li>每個人或每個程式給一組不同的 Key：要收回時只停用那一組，其他人不受影響。</li>
+          <li>「最後使用」從服務這次啟動後開始記，重新啟動或更新後會清空；在這台電腦上用 localhost 不需要 Key，所以不會出現在這裡。</li>
+          <li>「停用」之後那組 Key 立刻不能用，而且無法復原，需要時請產生新的。已經連線中的桌面版或 AiLocalSync 會在下次重新連線時被拒絕。</li>
+          <li>編號就是運作狀態與資料夾連線用來分辨使用者的「第幾把 Key」。停用後編號暫時空著，服務重新啟動後後面的才會往前遞補，備註會跟著 Key 走。</li>
+          <li>Key 等同密碼：這一頁不要截圖分享，傳給對方時用私人訊息。</li>
+        </ul>
+      </div>
+    </div>
+  </main>
+  <script type="module" src="keys.js"></script>
+</body>
+</html>

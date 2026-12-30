@@ -431,3 +431,11 @@ label.check.wrap { white-space: normal; }
 }
 .guide details > summary { cursor: pointer; color: var(--accent); margin: 4px 0; }
 .guide .steps ul { margin: 4px 0; padding-left: 20px; }
+
+/* API Key 管理頁 */
+.guide table.keys td { vertical-align: middle; }
+.guide table.keys input { width: 100%; min-width: 160px; }
+.guide table.keys .key-cell code { word-break: break-all; }
+.guide table.keys .key-actions { display: flex; gap: 6px; margin-top: 4px; }
+.guide table.keys td > .btn.small { margin-top: 4px; }
+.guide table.keys tr.fresh td { background: color-mix(in srgb, var(--accent) 12%, transparent); }

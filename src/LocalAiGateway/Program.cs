@@ -22,6 +22,7 @@ builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = 100 * 1024 *
 var options = builder.Configuration.GetSection("Gateway").Get<GatewayOptions>() ?? new GatewayOptions();
 builder.Services.AddSingleton(options);
 builder.Services.AddSingleton(new RequestLog(Path.Combine(AppContext.BaseDirectory, options.LogDirectory)));
+builder.Services.AddSingleton<KeyStore>(); // API Key 管理（keys.html，只限本機）
 builder.Services.AddSingleton<AuthGuard>();
 builder.Services.AddSingleton<PowerControl>();
 builder.Services.AddSingleton<WebTools>();
@@ -212,6 +213,7 @@ app.MapTravelEndpoints();
 app.MapStatsEndpoints();
 app.MapSyncEndpoints();
 app.MapActivityEndpoints();
+app.MapKeys();
 
 // 反向代理到 Ollama：/v1/*（OpenAI 相容）與 /api/*（Ollama 原生）
 app.Map("/v1/{**rest}", Proxy);
@@ -605,7 +607,7 @@ public class PowerControl(GatewayOptions options, IHttpClientFactory factory)
     }
 }
 
-public class AuthGuard(GatewayOptions options)
+public class AuthGuard(GatewayOptions options, KeyStore keys)
 {
     private readonly ConcurrentDictionary<string, (int Count, DateTime First)> _failures = new();
 
@@ -639,7 +641,11 @@ public class AuthGuard(GatewayOptions options)
         if (f.Count >= options.MaxAuthFailuresPerIp) return AuthResult.Locked;
 
         var key = ExtractKey(ctx.Request);
-        if (key is not null && options.ApiKeys.Any(k => FixedEquals(k, key))) return AuthResult.Ok;
+        if (key is not null && options.ApiKeys.Any(k => FixedEquals(k, key)))
+        {
+            keys.Touch(key);
+            return AuthResult.Ok;
+        }
 
         // 沒帶 Key 不算猜測（網頁尚未設定 Key 時會連續送出多個請求），只有帶錯 Key 才計入鎖定次數
         if (key is null) return AuthResult.Invalid;

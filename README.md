@@ -204,6 +204,7 @@ VS Code（Agent／Continue）───────┐
 - Base URL：`http://<伺服器>:8686/v1`（OpenAI 相容）；Ollama 原生介面是 `http://<伺服器>:8686/api`
 - API Key：`C:\AiLocal\API_KEY.txt` 的內容，放在標頭 `Authorization: Bearer <Key>`（也接受 `x-api-key`）；程式與伺服器在同一台電腦、用 `localhost` 連線時不需要 Key
 - 改了程式之後更新伺服器，不必重跑完整安裝：`scripts\update-server.ps1 -WebOnly`（只改網頁）或 `scripts\update-server.ps1`（閘道程式有改；用安裝時建立的排程工作 `AiLocal-UpdateGateway`，不會跳 UAC）。
+- 管理 Key（產生、查看、備註給誰用、停用）：在伺服器這台電腦開啟 `http://localhost:8686/keys.html`（對話頁側欄的「🔑 API Key 管理」），變更立即生效；只有本機能開。
 - 要給不同程式或不同人各自的 Key：按兩下 `scripts\add-api-keys.cmd`（預設新增 3 組，原有的保留；會重新啟動閘道，新的 Key 只顯示在視窗裡）。
 - 逾時請設 5～10 分鐘（模型第一次載入要十幾秒，長回答更久）；伺服器暫停 AI 時會回 503
 - 每個模型一次處理一個請求，上下文上限 16,384 tokens（`-agent` 結尾的專案開發版本是 32K～64K）

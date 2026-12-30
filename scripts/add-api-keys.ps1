@@ -45,3 +45,4 @@ $new | ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow }
 Write-Host ''
 Write-Host '請現在複製保存：關掉視窗後不會再顯示。每個程式或每個人用不同的 Key，之後要停用其中一組時，'
 Write-Host "用系統管理員開啟 $ConfigPath 刪掉那一行，再重新啟動 $ServiceName 服務。"
+Write-Host '也可以在這台電腦開啟 http://localhost:8686/keys.html：產生、查看、寫備註、停用都在網頁上做，不用系統管理員。'
