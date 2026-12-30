@@ -5,7 +5,7 @@ import {
 } from './common.js';
 import {
   codeFiles, chatFiles, mergeFiles, makeZip, estimateMessages, fitHistory, replyReserve, writableFiles, checkProblems,
-  unmetExpectations, planSyncChecks, syncCheckProblems, syncCheckSummary, activityAdvice, textToolCall, agentNote, trimToolResults, claimsFileChange
+  unmetExpectations, planSyncChecks, syncCheckProblems, syncCheckSummary, activityAdvice, heavyModelNote, textToolCall, agentNote, trimToolResults, claimsFileChange
 } from './chat-core.js';
 import {
   pickFolder, chooseFolderFiles, writeBack, canWriteBack, canWrite, writeFilesDirect, findCheckPages, runPageCheck
@@ -480,7 +480,29 @@ function renderActivityHint(state, els, data) {
   var show = advice && !data.paused && (advice.waiting || (advice.text && advice.others.length));
   box.hidden = !show;
   box.textContent = '';
-  if (!show) return;
+  if (!show) {
+    // 沒有別人在用時：選的模型比顯示卡大就提醒，並提供改回主力模型
+    var info = state.models.filter(function (m) { return m.name === model; })[0];
+    var note = info && data && data.gpu && !data.paused ? heavyModelNote(model, info.sizeGB, data.gpu.memoryTotalMB) : '';
+    if (!note) return;
+    box.hidden = false;
+    box.className = 'activity-hint';
+    box.appendChild(document.createTextNode('ℹ ' + note));
+    var main = (state.catalog.models || []).filter(function (m) { return m.role === 'main'; })[0];
+    var target = main && (state.agent.on && state.models.some(function (m) { return m.name === main.name + '-agent'; }) ? main.name + '-agent' : main.name);
+    if (target && target !== model && els.btnStop.hidden && Array.prototype.some.call(els.selModel.options, function (o) { return o.value === target; })) {
+      var back = document.createElement('button');
+      back.type = 'button';
+      back.className = 'btn small';
+      back.textContent = '改用 ' + target;
+      back.addEventListener('click', function () {
+        els.selModel.value = target;
+        els.selModel.dispatchEvent(new Event('change'));
+      });
+      box.appendChild(back);
+    }
+    return;
+  }
   if (advice.waiting) {
     // 自己開了「禮讓排隊」，這則訊息正在等別人的模型用完
     box.className = 'activity-hint';

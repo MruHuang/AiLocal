@@ -956,3 +956,15 @@ export function trimToolResults(messages, budget, keepLast) {
 export function claimsFileChange(text) {
   return /(已經?|我[在將把]?|幫你|為你)[^。\n]{0,24}(建立|新增|寫入|修改|更新|儲存|存[到入]|產生)|(created|written|saved|updated)\b/i.test(String(text || ''));
 }
+
+/**
+ * 選的模型比顯示卡記憶體還大時的提醒文字；放得下或資料不足時回傳空字串。
+ * sizeGB 是模型檔的大小，gpuTotalMB 是顯示卡記憶體；實際佔用還要加上下文，所以放得下的門檻取九成。
+ */
+export function heavyModelNote(name, sizeGB, gpuTotalMB) {
+  var size = Number(sizeGB);
+  var total = Number(gpuTotalMB) / 1024;
+  if (!(size > 0) || !(total > 0) || size <= total * 0.9) return '';
+  return '「' + name + '」約 ' + size.toFixed(0) + ' GB，比顯示卡記憶體（' + total.toFixed(0) + ' GB）大：一部分會在 CPU 上執行，載入要等約半分鐘，而且會把其他模型擠出顯示卡。' +
+    '建議只在一個人使用、主力模型處理不好的難題時用它。';
+}

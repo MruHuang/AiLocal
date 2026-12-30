@@ -325,6 +325,10 @@ eq(syncCheckSummary([{ name: 'dotnet-build', passed: true, durationMs: 2300 }, {
   ok(core.claimsFileChange('好的！我在專案根目錄下建立了一個新的測試 TXT 檔案'), '聲稱建立了檔案');
   ok(core.claimsFileChange('已將 a.js 修改完成'), '聲稱修改了檔案');
   ok(!core.claimsFileChange('你可以這樣寫：'), '只是舉例不算');
+  ok(core.heavyModelNote('big', 21, 12282).indexOf('21 GB') > 0, '比顯示卡大的模型有提醒');
+  eq(core.heavyModelNote('small', 6.4, 12282), '', '放得下的模型沒有提醒');
+  eq(core.heavyModelNote('x', 21, 0), '', '沒有顯示卡資料時不提醒');
+  eq(core.heavyModelNote('x', undefined, 12282), '', '不知道模型大小時不提醒');
 }
 
 console.log(failed ? failed + ' FAILED' : 'ALL PASSED');
