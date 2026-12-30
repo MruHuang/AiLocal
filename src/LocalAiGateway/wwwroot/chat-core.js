@@ -951,3 +951,8 @@ export function trimToolResults(messages, budget, keepLast) {
   }
   return n;
 }
+
+/** 回答有沒有聲稱已經建立或修改了檔案（代理模式用來發現「說有寫、其實沒呼叫工具」）。 */
+export function claimsFileChange(text) {
+  return /(已經?|我[在將把]?|幫你|為你)[^。\n]{0,24}(建立|新增|寫入|修改|更新|儲存|存[到入]|產生)|(created|written|saved|updated)\b/i.test(String(text || ''));
+}

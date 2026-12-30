@@ -151,6 +151,7 @@ internal sealed class MainForm : Form
             var reply = (message["op"]?.ToString() ?? "") switch
             {
                 "hello" => Hello(),
+                "ready" => await ReadyAsync(),
                 "pickFolder" => await PickFolderAsync(),
                 "removeFolder" => RemoveFolder(message["name"]?.ToString() ?? ""),
                 var op => throw new ArgumentException("不支援的操作：" + op)
@@ -181,6 +182,18 @@ internal sealed class MainForm : Form
         ["connected"] = _connected.Task.IsCompletedSuccessfully,
         ["folders"] = new JsonArray(_config.Folders.Select(FolderJson).ToArray())
     };
+
+    /// <summary>等背景連線連上伺服器（最多 25 秒）再回覆和 hello 相同的內容；網頁啟動時要接回上次的資料夾，得先等這個。</summary>
+    private async Task<JsonObject> ReadyAsync()
+    {
+        if (_config.Folders.Count > 0)
+        {
+            var connected = _connected.Task;
+            if (await Task.WhenAny(connected, Task.Delay(TimeSpan.FromSeconds(25))) == connected && connected.IsFaulted)
+                _ = connected.Exception; // 連線被拒絕：照樣回覆，connected 是 false
+        }
+        return Hello();
+    }
 
     private static JsonNode FolderJson(FolderConfig f) => new JsonObject
     {

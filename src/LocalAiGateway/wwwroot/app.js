@@ -5,7 +5,7 @@ import {
 } from './common.js';
 import {
   codeFiles, chatFiles, mergeFiles, makeZip, estimateMessages, fitHistory, replyReserve, writableFiles, checkProblems,
-  unmetExpectations, planSyncChecks, syncCheckProblems, syncCheckSummary, activityAdvice, textToolCall, agentNote, trimToolResults
+  unmetExpectations, planSyncChecks, syncCheckProblems, syncCheckSummary, activityAdvice, textToolCall, agentNote, trimToolResults, claimsFileChange
 } from './chat-core.js';
 import {
   pickFolder, chooseFolderFiles, writeBack, canWriteBack, canWrite, writeFilesDirect, findCheckPages, runPageCheck
@@ -931,8 +931,10 @@ function sendMessage(state, els, refresh) {
     reply.steps = [];
     var folder = state.folder;
     var canWriteFolder = !!folder.sync.writable;
+    var small = contextLength < 24000;   // 上下文小的模型：檔案清單列少一點，留空間讀檔
     var session = createAgentSession(folder, {
       maxChars: Math.max(3000, Math.floor(budget * 0.9)),
+      maxList: small ? 100 : 300,
       expect: els.txtExpect.value.trim(),
       url: els.txtCheckUrl.value.trim(),
       signal: controller.signal,
@@ -941,10 +943,12 @@ function sendMessage(state, els, refresh) {
     var tools = agentTools(canWriteFolder).filter(function (t) { return canWriteFolder || !/^(edit_file|write_file)$/.test(t.function.name); });
     if (state.settings.web) tools = tools.concat(WEB_TOOLS);
     var names = tools.map(function (t) { return t.function.name; });
-    payloadMessages[0].content += '\n\n' + agentPrompt(folder, canWriteFolder) + (state.settings.web ? '\n\n' + webPrompt() : '');
+    payloadMessages[0].content += '\n\n' + agentPrompt(folder, canWriteFolder, small ? 60 : 200) + (state.settings.web ? '\n\n' + webPrompt() : '');
     var fixes = 0;
+    var nudged = false;
     function round(n) {
-      var withTools = n < MAX_AGENT_ROUNDS;
+      // 一直重複同一個呼叫時不再給工具，要它直接回答
+      var withTools = n < MAX_AGENT_ROUNDS && session.repeats < 2;
       return streamOnce(withTools ? tools : false).then(function (calls) {
         if (!calls.length && withTools) {
           calls = textToolCall(reply.content, names);
@@ -956,6 +960,16 @@ function sendMessage(state, els, refresh) {
             return round(n + 1);
           });
         }
+        // 說「已建立／已修改」卻沒有呼叫寫入工具（只把內容貼在回答裡）：提醒一次，讓它真的寫入
+        if (withTools && canWriteFolder && !nudged && !session.written.length && claimsFileChange(reply.content) &&
+          writableFiles(codeFiles(reply.content)).length) {
+          nudged = true;
+          reply.steps.push({ type: 'tool', kind: 'note', label: '⚠ 模型只把內容貼在回答裡，沒有真的寫入檔案；已要求它用工具寫入' });
+          payloadMessages.push({ role: 'assistant', content: reply.content });
+          payloadMessages.push({ role: 'user', content: '【系統提醒】你沒有呼叫 write_file 或 edit_file，資料夾裡的檔案並沒有任何改變。請現在用工具把剛才的內容實際寫入，寫完再簡短說明。' });
+          reply.content = '';
+          return round(n + 1);
+        }
         if (!session.dirty || !withTools) return;
         els.statusText.textContent = '🧠 檢查 AI 改的內容…';
         var s = { type: 'tool', kind: 'check', label: '🧪 自動檢查' };
@@ -963,7 +977,7 @@ function sendMessage(state, els, refresh) {
         return session.check().then(function (res) {
           els.statusText.textContent = '已連線，共 ' + state.models.length + ' 個模型';
           s.label += res.ran ? (res.ok ? '：通過' : '：有問題') : '：沒有可以執行的檢查';
-          if (!res.ran) { reply.check = { ok: true, text: '🧠 已寫入 ' + session.written.join('、') + '。' + res.text }; return; }
+          if (!res.ran) { reply.check = { ok: true, text: '🧠 已寫入 ' + session.written.join('、') + (folder.sync.localPath ? '（在 ' + folder.sync.localPath + '）' : '') + '。' + res.text }; return; }
           if (res.ok) { reply.check = { ok: true, text: '🧠 ✔ 檢查通過：' + res.summary + '。修改的檔案：' + session.written.join('、') }; return; }
           s.error = '未通過';
           if (fixes >= MAX_AGENT_FIXES) { reply.check = { ok: false, text: '🧠 已自動修正 ' + MAX_AGENT_FIXES + ' 次仍有問題，先停下來：\n' + res.text }; return; }
@@ -1054,7 +1068,7 @@ function updateFolderUi(state, els) {
   if (!agent) return;
   var label = document.createElement('span');
   label.textContent = '📁 ' + f.sync.root + '：AI 可以自己讀取' + (f.sync.writable ? '、修改' : '（唯讀）') + (f.sync.allowRun ? '、建置與測試' : '');
-  label.title = f.name + '，共 ' + f.entries.length + ' 個檔案' + (f.truncated ? '（檔案太多，只列出一部分）' : '');
+  label.title = (f.sync.localPath || f.name) + '，共 ' + f.entries.length + ' 個檔案' + (f.truncated ? '（檔案太多，只列出一部分）' : '');
   els.folderInfo.appendChild(label);
   var model = currentModel(state);
   if (!modelSupportsTools(model, state.settings.model)) {
@@ -1109,6 +1123,7 @@ function attachDesktopFolder(state, els, picked) {
   return openSyncFolder(state.settings, {
     deviceId: picked.deviceId, deviceName: picked.deviceName || '這台電腦', root: f.name, writable: !!f.writable, allowRun: !!f.allowRun, hasCheck: true
   }).then(function (folder) {
+    folder.sync.localPath = f.path || '';
     localStorage.setItem(STORE_DESKTOP_FOLDER, f.name);
     useAgentFolder(state, els, folder);
   });
@@ -1188,6 +1203,8 @@ function bindEvents(state, els) {
     state.settings.model = els.selModel.value;
     saveSettings(state.settings);
     updateThinkToggle(state, els);
+    // 代理模式要讀很多檔案：選的模型有大上下文的 Agent 版本就改用它
+    if (state.agent.on && state.folder) preferAgentModel(state, els);
     renderActivityHint(state, els, latestActivity());
     updateFolderUi(state, els);
   });
@@ -1292,9 +1309,16 @@ function init() {
     var last = localStorage.getItem(STORE_DESKTOP_FOLDER);
     var folder = (info.folders || []).filter(function (f) { return f.name === last; })[0];
     if (!folder) return;
+    // 程式剛啟動時背景連線可能還沒連上：先等它（舊版程式沒有 ready，就隔一下重試幾次）
+    function attach(triesLeft) {
+      return attachDesktopFolder(state, els, { folder: folder, deviceId: info.deviceId, deviceName: info.deviceName }).catch(function (err) {
+        if (triesLeft <= 0) throw err;
+        return new Promise(function (resolve) { setTimeout(resolve, 1500); }).then(function () { return attach(triesLeft - 1); });
+      });
+    }
     return modelsReady.then(function () {
-      return attachDesktopFolder(state, els, { folder: folder, deviceId: info.deviceId, deviceName: info.deviceName });
-    }).catch(function () { /* 還沒連上或資料夾不見了：使用者再選一次即可 */ });
+      return desktopCall('ready', null, 30000).then(function () { return attach(1); }, function () { return attach(6); });
+    }).catch(function () { /* 連不上或資料夾不見了：使用者再選一次即可 */ });
   });
   onActivity(function (data) { renderActivityHint(state, els, data); });
   // 服務開關只在伺服器本機（localhost）開啟時顯示

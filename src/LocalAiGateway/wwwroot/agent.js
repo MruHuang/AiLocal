@@ -29,15 +29,17 @@ export function agentTools(canRun) {
   return tools;
 }
 
-/** 加在系統提示後面的說明：資料夾名稱、檔案清單、工作方式。 */
-export function agentPrompt(folder, canRun) {
-  return '你現在可以用工具直接操作使用者電腦上的專案資料夾「' + folder.sync.root + '」。工作方式：\n' +
+/** 加在系統提示後面的說明：資料夾名稱、檔案清單、工作方式。maxTree：清單最多列幾個檔案（上下文小的模型列少一點）。 */
+export function agentPrompt(folder, canRun, maxTree) {
+  return '你現在可以用工具直接操作使用者電腦上的專案資料夾「' + folder.sync.root + '」' +
+    (folder.sync.localPath ? '（位置：' + folder.sync.localPath + '；使用者問檔案在哪裡時，用這個位置加上相對路徑回答）' : '') + '。工作方式：\n' +
     '1. 需要知道程式內容時，用 read_file 讀檔（不確定在哪裡就用 search_text 或 list_files），不要猜，也不要請使用者貼程式碼。\n' +
-    '2. 要改程式時，直接用 edit_file（小幅修改）或 write_file（新檔案、整個重寫）寫進資料夾，不要只把程式碼貼在回答裡。修改既有檔案前一定要先 read_file。\n' +
+    '2. 要建立或修改檔案時，一定要呼叫 edit_file（小幅修改）或 write_file（新檔案、整個重寫）；只把內容貼在回答裡，檔案不會被建立。沒有呼叫工具就不可以說「已建立」或「已修改」。修改既有檔案前一定要先 read_file。\n' +
     (canRun ? '3. 改完後呼叫 run_checks 確認；有錯誤就繼續修，直到通過。\n' : '') +
     (canRun ? '4' : '3') + '. 全部完成後，用繁體中文簡短說明你改了哪些檔案、做了什麼；不用重貼整個檔案。\n' +
     '只是問問題（不需要改檔）時，讀完需要的檔案後直接回答。\n\n' +
-    '專案目前的檔案：\n' + folderTree(folder.entries, '', 200);
+    '同樣的工具、同樣的參數不要重複呼叫，結果不會變。\n\n' +
+    '專案目前的檔案：\n' + folderTree(folder.entries, '', maxTree || 200);
 }
 
 /**
@@ -47,7 +49,8 @@ export function agentPrompt(folder, canRun) {
 export function createAgentSession(folder, opts) {
   var cache = {};       // path → 目前的內容（這一輪讀過或寫過的）
   var written = [];
-  var session = { dirty: false, written: written, checked: false };
+  var session = { dirty: false, written: written, checked: false, repeats: 0 };
+  var lastCall = '';
 
   function paths() { return folder.entries.map(function (e) { return e.path; }); }
 
@@ -85,7 +88,7 @@ export function createAgentSession(folder, opts) {
   var handlers = {
     list_files: function (args) {
       step('list', '📂 看檔案清單' + (args.path ? '：' + args.path : ''));
-      return Promise.resolve(folderTree(folder.entries, args.path, 300));
+      return Promise.resolve(folderTree(folder.entries, args.path, opts.maxList || 300));
     },
     read_file: function (args) {
       var path = resolveToolPath(args.path, paths());
@@ -176,7 +179,7 @@ export function createAgentSession(folder, opts) {
           session.dirty = false;
           session.checked = true;
           var all = problems.filter(Boolean).join('\n\n');
-          if (!did.length) return { ok: true, ran: false, summary: '', text: '這個專案沒有可以自動執行的檢查（沒有 index.html，資料夾也沒有開放建置與測試）。' };
+          if (!did.length) return { ok: true, ran: false, summary: '', text: '這個專案沒有可以自動執行的檢查（沒有 index.html，也沒有找到建置或測試的指令）。' };
           return { ok: !all, ran: true, summary: did.join('；'), text: all };
         });
       });
@@ -186,6 +189,15 @@ export function createAgentSession(folder, opts) {
   session.call = function (name, args) {
     var h = handlers[name];
     if (!h) return Promise.resolve('沒有「' + name + '」這個工具。');
+    // 模型有時會一直用同樣的參數呼叫同一個工具：第二次起不再執行，直接告訴它
+    var key = name + ' ' + JSON.stringify(args || {});
+    if (key === lastCall && name !== 'run_checks') {
+      session.repeats++;
+      opts.onStep({ type: 'tool', kind: 'repeat', label: '↻ 重複呼叫 ' + name, error: '已略過' });
+      return Promise.resolve('你剛才已經用同樣的參數呼叫過 ' + name + '，結果和上一次相同，不會再執行。請用已經拿到的資訊繼續：需要別的資料就換一個工具或參數，否則直接回答使用者。');
+    }
+    lastCall = key;
+    session.repeats = 0;
     return h(args || {}).catch(function (err) {
       if (err.name === 'AbortError') throw err;
       opts.onStep({ type: 'tool', kind: 'error', label: '⚠ ' + name + ' 失敗', error: err.message });

@@ -107,6 +107,8 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 - 頁面和程式用 `window.chrome.webview.postMessage` 溝通（`desktop.js`；`MainForm.cs` 只回應伺服器來源的最上層頁面，因為 hello 的回覆裡有 Key）：`hello`、`pickFolder`（系統的資料夾選擇視窗 + 權限詢問：只讀寫，或讀寫加建置測試）、`removeFolder`。選好後程式重新連線（資料夾清單在連線時送出），連上才回覆。
 - 對話頁在桌面版裡：按鈕變成「📁 專案資料夾」，不出現勾選檔案的視窗；上次的資料夾（`localStorage` 的 `ailocal.desktop.folder`）啟動時自動接回；有同名加 `-agent` 的模型就自動改用（讀檔需要大上下文）。
 - 代理模式（`state.agent.on`；桌面版一律開啟，瀏覽器選 AiLocalSync 的資料夾時預設開啟、可用「🧠 AI 自己讀寫」關掉改回勾選檔案）：`sendMessage` 的 `agentRun` 把工具交給模型，一次回答最多 `MAX_AGENT_ROUNDS`（30）輪；模型改過檔案卻沒呼叫 `run_checks` 就結束時自動檢查，沒過把錯誤送回去再修，最多 `MAX_AGENT_FIXES`（3）次。工具結果只留在這一次回答裡，放不下時最早的結果換成一行說明（`trimToolResults`）；回答存檔時只留最後的文字，下一輪用 `agentNote` 告訴模型上一輪讀過、改過哪些檔案。
+- 2026-12-30 使用者實測回報「選最強的模型一直失敗」：不是顯示卡不夠，是 `qwen3.6:35b-a3b` 預設 16K 上下文，檔案清單的工具結果一放不下就被省略，模型於是一直重複 `list_files`（`ollama.log` 的 `task.n_tokens` 在 6 千與 1.3 萬之間來回），另外還會說「已建立檔案」卻只把內容貼在回答裡。對策：選模型時有 `-agent` 版本就自動改用（`preferAgentModel`）；同樣的工具與參數連續呼叫時第二次起不執行、連續兩次就不再給工具（`session.repeats`）；聲稱改了檔案卻沒有寫入時提醒一次（`claimsFileChange`）；上下文小於 24K 時檔案清單只列 60／100 筆；桌面版把資料夾在使用者電腦上的位置告訴模型（`sync.localPath`）。
+- 啟動時接回上次的資料夾要先等背景連線（桌面程式的 `ready` 操作，0.1.1 起；舊版程式由網頁重試幾次）。
 - 檔案內容是 AI 讀的時候才經過閘道送給模型，伺服器不存；使用者問「是不是上傳到伺服器」時照這樣說明。
 - 2026-12-30 在測試閘道實測（真的 qwen3.5:9b-agent、桌面程式用 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=…` 讓 DevTools protocol 連進視窗操作）：靜態網頁改錯（讀 2 檔、改 1 處、檢查通過，20 秒）、C# 專案加功能（改 2 檔、`dotnet-build` 通過，11 秒）、重開後自動接回資料夾、模擬下載後第一次啟動（PATH 沒有 dotnet 也能跑）。測試用的環境變數：`AILOCALDESKTOP_CONFIG`、`AILOCALDESKTOP_PICK`（不跳選擇視窗，直接用這個路徑）、`AILOCALDESKTOP_PICK_RUN=1`、`AILOCALSYNC_INSTALL_DIR`、`AILOCALSYNC_DESKTOP_DIR`。真的資料夾選擇視窗、權限詢問視窗、SmartScreen、沒有 WebView2 Runtime 的電腦沒辦法自動測。
 

@@ -322,6 +322,9 @@ eq(syncCheckSummary([{ name: 'dotnet-build', passed: true, durationMs: 2300 }, {
   eq(trimToolResults(msgs, 1500, 1), 2, '省略最早的工具結果');
   ok(msgs[1].elided && msgs[2].elided && msgs[3].content === big, '最後一則不動');
   eq(trimToolResults(msgs, 1500, 1), 0, '已省略的不重複算');
+  ok(core.claimsFileChange('好的！我在專案根目錄下建立了一個新的測試 TXT 檔案'), '聲稱建立了檔案');
+  ok(core.claimsFileChange('已將 a.js 修改完成'), '聲稱修改了檔案');
+  ok(!core.claimsFileChange('你可以這樣寫：'), '只是舉例不算');
 }
 
 console.log(failed ? failed + ' FAILED' : 'ALL PASSED');
