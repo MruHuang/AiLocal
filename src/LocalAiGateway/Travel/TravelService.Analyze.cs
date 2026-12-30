@@ -83,8 +83,9 @@ public sealed partial class TravelService
         }
         else
         {
-            // 約每 5 秒一張，最多 10 張，取每一段的中間點
-            var k = Math.Clamp((int)Math.Ceiling(clip.Duration / 5.0), 1, 10);
+            // 約每 5 秒一張，取每一段的中間點；超過 5 分鐘的影片拉大間隔，最多 MaxFramesPerClip 張。
+            // 原本最多 10 張，10 分鐘的影片等於一分鐘只看一張，精彩畫面會漏掉（2026-12-30 使用者同意改成依長度增加、分批看）。
+            var k = Math.Clamp((int)Math.Ceiling(clip.Duration / 5.0), 1, MaxFramesPerClip);
             for (var i = 0; i < k; i++) times.Add(Math.Round(clip.Duration * (i + 0.5) / k, 2));
         }
 
@@ -102,7 +103,31 @@ public sealed partial class TravelService
         return frames;
     }
 
+    /// <summary>一段影片最多看幾張畫面。</summary>
+    internal const int MaxFramesPerClip = 60;
+    /// <summary>一次請求給模型看幾張：每一批是獨立的請求，影片再長也不會把上下文塞滿。</summary>
+    internal const int FramesPerBatch = 10;
+
+    /// <summary>把畫面分批給模型看；整段的摘要用分數最高的畫面所在那一批的摘要。</summary>
     private async Task<string?> DescribeAsync(string dir, string model, TravelClip clip, List<TravelFrame> frames, JobContext job)
+    {
+        if (frames.Count <= FramesPerBatch) return await DescribeBatchAsync(dir, model, clip, frames, job);
+        var batches = frames.Chunk(FramesPerBatch).Select(b => b.ToList()).ToList();
+        string? summary = null;
+        var bestScore = -1;
+        for (var b = 0; b < batches.Count; b++)
+        {
+            job.Token.ThrowIfCancellationRequested();
+            job.Update(-1, $"{clip.OriginalName}：看第 {b + 1}/{batches.Count} 批畫面（共 {frames.Count} 張）");
+            var text = await DescribeBatchAsync(dir, model, clip, batches[b], job);
+            var top = batches[b].Where(x => x.Desc is not null).Select(x => x.Score).DefaultIfEmpty(-1).Max();
+            if (text is not null && top > bestScore) { bestScore = top; summary = text; }
+            summary ??= text;
+        }
+        return summary;
+    }
+
+    private async Task<string?> DescribeBatchAsync(string dir, string model, TravelClip clip, List<TravelFrame> frames, JobContext job)
     {
         var images = new List<string>();
         foreach (var f in frames)
@@ -110,7 +135,7 @@ public sealed partial class TravelService
 
         var context = clip.Kind == "image"
             ? "1 張旅遊照片"
-            : $"同一段旅遊影片（長 {clip.Duration.ToString("0.#", CultureInfo.InvariantCulture)} 秒）依時間順序擷取的 {frames.Count} 張畫面";
+            : $"同一段旅遊影片（長 {clip.Duration.ToString("0.#", CultureInfo.InvariantCulture)} 秒）第 {frames[0].T.ToString("0", CultureInfo.InvariantCulture)}～{frames[^1].T.ToString("0", CultureInfo.InvariantCulture)} 秒之間依時間順序擷取的 {frames.Count} 張畫面";
         if (clip.TakenAt is { } at) context += $"，拍攝時間 {at:yyyy-MM-dd HH:mm}";
 
         var prompt = $"""
