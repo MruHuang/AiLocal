@@ -285,6 +285,7 @@ function renderSettings() {
   f.style.value = s.style;
   f.transition.value = s.transition;
   f.fitMode.value = s.fitMode;
+  f.quality.value = s.quality || 'standard';
   f.photoSeconds.value = s.photoSeconds;
   f.originalVolume.value = s.originalVolume;
   f.musicVolume.value = s.musicVolume;
@@ -310,6 +311,7 @@ function readSettingsForm() {
     style: f.style.value,
     transition: f.transition.value,
     fitMode: f.fitMode.value,
+    quality: f.quality.value,
     photoSeconds: Number(f.photoSeconds.value) || 3.5,
     originalVolume: Number(f.originalVolume.value),
     musicVolume: Number(f.musicVolume.value),

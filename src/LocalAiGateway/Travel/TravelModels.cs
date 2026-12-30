@@ -44,6 +44,8 @@ public sealed class TravelSettings
     public string Transition { get; set; } = "crossfade";
     /// <summary>比例不同時：blur（模糊背景）| crop（裁切填滿）</summary>
     public string FitMode { get; set; } = "blur";
+    /// <summary>成品畫質：standard（約每分鐘 60 MB 以內）| high（不限流量，檔案大）| small（約每分鐘 30 MB 以內）</summary>
+    public string Quality { get; set; } = "standard";
     public bool Captions { get; set; } = true;
     public bool ShowTitle { get; set; } = true;
     public bool KeepOriginalAudio { get; set; } = true;

@@ -92,6 +92,8 @@ public sealed partial class TravelService
 
         var title = s.ShowTitle ? (string.IsNullOrWhiteSpace(plan.Title) ? projectTitle : plan.Title.Trim()) : "";
 
+        if (!preview) job.Log($"畫質：{QualityName(s.Quality)}");
+
         // 1. 逐段轉檔
         var totalIn = segs.Sum(x => x.Dur);
         var done = 0.0;
@@ -114,15 +116,19 @@ public sealed partial class TravelService
         if (crossfade && segs.Count > 1)
         {
             job.Update(0.85, "套用交叉溶接轉場…");
-            await ff.EncodeAsync(XfadeArgs(segs, T, nvenc, preview), work, total,
+            await ff.EncodeAsync(XfadeArgs(segs, T, nvenc, preview, s.Quality), work, total,
                 f => job.Update(0.85 + 0.1 * f, "套用交叉溶接轉場…"), job.Token);
         }
         else
         {
             await File.WriteAllLinesAsync(Path.Combine(work, "list.txt"),
                 segs.Select((_, i) => $"file 'seg_{i:000}.mkv'"), job.Token);
-            await ff.EncodeAsync(["-f", "concat", "-safe", "0", "-i", "list.txt", "-c", "copy", "joined.mkv"],
-                work, total, null, job.Token);
+            // 高畫質與預覽直接接起來；有流量上限的畫質要整支再編一次：只對各段分別設上限壓不住
+            // （每段只有幾秒，實測一般畫質還是 74 MB/分）。
+            string[] codec = preview || s.Quality == "high" ? ["-c", "copy"] : [.. VideoCodec(nvenc, preview, final: true, s.Quality), "-c:a", "copy"];
+            job.Update(0.85, "串接片段…");
+            await ff.EncodeAsync(["-f", "concat", "-safe", "0", "-i", "list.txt", .. codec, "joined.mkv"],
+                work, total, f => job.Update(0.85 + 0.1 * f, "串接片段…"), job.Token);
         }
 
         // 3. 配樂 + MP4
@@ -236,7 +242,7 @@ public sealed partial class TravelService
         }
 
         args.AddRange(["-filter_complex", g.ToString(), "-map", "[v]", "-map", "[a]"]);
-        args.AddRange(VideoCodec(nvenc, preview, final: false));
+        args.AddRange(VideoCodec(nvenc, preview, final: false, "high"));
         args.AddRange(["-c:a", "pcm_s16le", "-t", F(seg.Dur), $"seg_{i:000}.mkv"]);
         return args;
     }
@@ -254,7 +260,7 @@ public sealed partial class TravelService
                "[bg1][fg1]overlay=(W-w)/2:(H-h)/2[base];";
     }
 
-    private static List<string> XfadeArgs(List<RenderSeg> segs, double T, bool nvenc, bool preview)
+    private static List<string> XfadeArgs(List<RenderSeg> segs, double T, bool nvenc, bool preview, string quality)
     {
         var args = new List<string>();
         for (var i = 0; i < segs.Count; i++) args.AddRange(["-i", $"seg_{i:000}.mkv"]);
@@ -273,7 +279,7 @@ public sealed partial class TravelService
             a = ao;
         }
         args.AddRange(["-filter_complex", g.ToString().TrimEnd(';'), "-map", "[vout]", "-map", "[aout]"]);
-        args.AddRange(VideoCodec(nvenc, preview, final: true));
+        args.AddRange(VideoCodec(nvenc, preview, final: true, quality));
         args.AddRange(["-c:a", "pcm_s16le", "joined.mkv"]);
         return args;
     }
@@ -300,9 +306,30 @@ public sealed partial class TravelService
         return args;
     }
 
-    private static string[] VideoCodec(bool nvenc, bool preview, bool final)
+    private static string QualityName(string quality) => quality switch
+    {
+        "high" => "高畫質（不限流量）",
+        "small" => "小檔案（每分鐘約 30 MB 以內）",
+        _ => "一般（每分鐘約 60 MB 以內）"
+    };
+
+    /// <summary>
+    /// quality 是 high 時維持固定畫質、不限流量（變動大的旅遊畫面每分鐘可能 80～180 MB）；
+    /// standard、small 另外加流量上限：影片 7.8／3.8 Mbps，加上 192k 的聲音約是每分鐘 60／30 MB（2026-12-30 使用者要求）。
+    /// 中間檔一律用 high，成品才套上限，避免壓兩次。
+    /// </summary>
+    private static string[] VideoCodec(bool nvenc, bool preview, bool final, string quality)
     {
         if (preview) return ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-pix_fmt", "yuv420p"];
+        if (quality is "standard" or "small")
+        {
+            var small = quality == "small";
+            string[] cap = ["-maxrate", small ? "3800k" : "7800k", "-bufsize", small ? "7600k" : "15600k", "-pix_fmt", "yuv420p"];
+            string[] head = nvenc
+                ? ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", small ? "27" : "23", "-b:v", "0"]
+                : ["-c:v", "libx264", "-preset", "faster", "-crf", small ? "25" : "22"];
+            return [.. head, .. cap];
+        }
         if (nvenc) return ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", final ? "21" : "20", "-b:v", "0", "-pix_fmt", "yuv420p"];
         return ["-c:v", "libx264", "-preset", final ? "faster" : "veryfast", "-crf", final ? "20" : "19", "-pix_fmt", "yuv420p"];
     }

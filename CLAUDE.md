@@ -52,6 +52,7 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 - 前端用原生 ES module，不用框架、不加全域變數；使用者資料用 `textContent` 或 `escapeHtml`，Markdown 一律經 DOMPurify。圖表是自繪 SVG：有鍵盤操作與表格檢視，配色在 `style.css` 的 `--chart-*`（淺色、深色各一組）。
 - `.ps1` 必須是 **UTF-8 含 BOM**，而且要能在 Windows PowerShell 5.1 執行；`.cmd`、`.ps1` 由 `.gitattributes` 在 checkout 時轉成 CRLF。
 - 統計數字一律由 `stats-core.js` 計算，AI 只負責解讀與撰寫報告。改了統計引擎就跑單元測試。
+- 旅遊剪輯的成品畫質（`TravelSettings.Quality`，2026-12-30 使用者要求預設每分鐘約 60 MB）：`standard`（預設，影片上限 7.8 Mbps）、`small`（3.8 Mbps，約 30 MB/分）、`high`（固定畫質不限流量，原本的做法）。上限只套在成品那一次編碼：交叉溶接是串接那一步；直接切換／黑場淡入淡出原本是各段直接接起來，有上限時改成整支再編一次——只對各段分別設上限壓不住（每段幾秒，實測還是 74 MB/分）。用高雜訊的測試影片實測（NVENC）：一般 57～61、小檔案 28、高畫質 109～143 MB/分。
 - 旅遊剪輯的 FFmpeg 參數在 `TravelService.Render.cs`：有 NVIDIA 時用 `h264_nvenc`（驅動 610 以上），失敗自動改用 `libx264`。FFmpeg 9.x 已移除 `-filter_complex_script`，濾鏡字串直接放在 `-filter_complex`。
 - 提示詞：看畫面在 `TravelService.Analyze.cs`、剪輯腳本在 `TravelService.Plan.cs`、統計報告是 `stats-core.js` 的 `REPORT_SYSTEM_PROMPT`、聯網搜尋是 `app.js` 的 `webPrompt()`。
 - 伺服器設定在 `C:\AiLocal\gateway\appsettings.Production.json`（`Gateway`、`Travel` 區段）；安裝程式會合併並保留既有內容（包含多組 API Key）。

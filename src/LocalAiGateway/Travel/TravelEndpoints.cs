@@ -265,6 +265,7 @@ public static class TravelEndpoints
         Style = s.Style is "warm" or "cinematic" ? s.Style : "lively",
         Transition = s.Transition is "fadeblack" or "none" ? s.Transition : "crossfade",
         FitMode = s.FitMode == "crop" ? "crop" : "blur",
+        Quality = s.Quality is "high" or "small" ? s.Quality : "standard",
         Captions = s.Captions,
         ShowTitle = s.ShowTitle,
         KeepOriginalAudio = s.KeepOriginalAudio,
