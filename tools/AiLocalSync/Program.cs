@@ -342,20 +342,8 @@ static async Task<int> RunAsync(SyncConfig config)
     return ok ? 0 : 1;
 }
 
-static (CheckService Service, List<CheckFolder> Folders) BuildCheckService(SyncConfig config, PathGuard guard, Action<string> log)
-{
-    var folders = config.Folders
-        .Select(f => new CheckFolder(new SyncRoot(f.Name, SyncConfig.NormalizeFolderPath(f.Path), f.Writable), f.AllowRun, f.Checks))
-        .ToList();
-    var options = new CheckOptions
-    {
-        DefaultTimeoutSeconds = CheckService.ClampTimeout(config.CheckTimeoutSeconds),
-        MaxOutputChars = Math.Clamp(config.MaxCheckOutputChars, 2000, 200000),
-        BrowserPath = config.BrowserPath,
-        PageAllowInternet = config.PageAllowInternet
-    };
-    return (new CheckService(folders, guard, new HostPolicy(config.AllowHosts), options, log) { AllowedHostEntries = config.AllowHosts }, folders);
-}
+static (CheckService Service, List<CheckFolder> Folders) BuildCheckService(SyncConfig config, PathGuard guard, Action<string> log) =>
+    SyncHost.BuildCheckService(config, guard, log);
 
 static FolderConfig FindFolder(SyncConfig config, string name) =>
     config.Folders.FirstOrDefault(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))

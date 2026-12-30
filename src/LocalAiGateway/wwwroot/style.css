@@ -193,6 +193,9 @@ details.web-steps .err { color: var(--danger); }
 .folder-sources { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
 .folder-sources .btn { text-align: left; display: flex; flex-direction: column; gap: 2px; }
 .folder-sources .sub { font-size: 12px; color: var(--muted); }
+.folder-info { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; max-width: 100%; }
+.folder-info .warn { color: var(--danger); }
+.folder-info .chip-close { border: 0; background: none; color: inherit; cursor: pointer; padding: 0 2px; font-size: 12px; }
 .auto-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; cursor: pointer; }
 .msg .meta .auto-check { flex-basis: 100%; white-space: pre-wrap; font-size: 13px; overflow-wrap: anywhere; }
 .msg .meta .auto-check.ok { color: var(--ok, #1a7f37); }
@@ -223,7 +226,8 @@ dialog.manual-copy textarea { width: 100%; box-sizing: border-box; margin: 8px 0
   display: flex; flex-direction: column; gap: 8px;
 }
 .composer textarea { width: 100%; resize: vertical; min-height: 60px; }
-.composer-actions { display: flex; gap: 8px; align-items: center; }
+.composer-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.composer-actions .btn, .folder-info { white-space: nowrap; }
 .spacer { flex: 1; }
 .attachments { display: flex; gap: 6px; flex-wrap: wrap; }
 .attachments:empty { display: none; }

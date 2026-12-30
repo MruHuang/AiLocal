@@ -18,6 +18,7 @@ jobs:
       - name: Build and test AiLocalSync
         run: |
           dotnet build tools/AiLocalSync -c Release
+          dotnet build tools/AiLocalDesktop -c Release
           dotnet run --project tests/AiLocalSync.Tests -c Release
           if ($LASTEXITCODE) { throw 'AiLocalSync tests failed' }
       - name: Build C# sample

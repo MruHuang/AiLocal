@@ -5,12 +5,14 @@ import {
 } from './common.js';
 import {
   codeFiles, chatFiles, mergeFiles, makeZip, estimateMessages, fitHistory, replyReserve, writableFiles, checkProblems,
-  unmetExpectations, planSyncChecks, syncCheckProblems, syncCheckSummary, activityAdvice
+  unmetExpectations, planSyncChecks, syncCheckProblems, syncCheckSummary, activityAdvice, textToolCall, agentNote, trimToolResults
 } from './chat-core.js';
 import {
   pickFolder, chooseFolderFiles, writeBack, canWriteBack, canWrite, writeFilesDirect, findCheckPages, runPageCheck
 } from './folder.js';
-import { syncChecksInfo, syncRunChecks } from './sync-folder.js';
+import { syncChecksInfo, syncRunChecks, openSyncFolder } from './sync-folder.js';
+import { agentTools, agentPrompt, createAgentSession } from './agent.js';
+import { desktopHello, desktopCall } from './desktop.js';
 
 var STORE_CHATS = 'ailocal.chats';
 
@@ -30,6 +32,9 @@ var CONTINUE_TEXT = '請從剛才中斷的地方接著寫完，不要重複已�
 
 // 聯網搜尋：模型透過工具呼叫要求伺服器搜尋或讀取網頁，最多來回幾輪後強制作答
 var MAX_WEB_ROUNDS = 4;
+var MAX_AGENT_ROUNDS = 30;   // 代理模式一次回答最多幾輪工具呼叫
+var MAX_AGENT_FIXES = 3;     // 代理模式檢查沒過時，最多自動請模型再修幾次
+var STORE_DESKTOP_FOLDER = 'ailocal.desktop.folder';
 var WEB_TOOLS = [
   {
     type: 'function',
@@ -110,10 +115,12 @@ function formatWebPage(page) {
 }
 
 function renderWebSteps(steps, done) {
+  var tools = steps.filter(function (s) { return s.type === 'tool'; });
   var searches = steps.filter(function (s) { return s.type === 'search'; }).length;
-  var fetches = steps.length - searches;
+  var fetches = steps.length - searches - tools.length;
   var items = steps.map(function (s) {
     var cls = s.error ? ' class="err"' : '';
+    if (s.type === 'tool') return '<li' + cls + '>' + escapeHtml(s.label) + (s.error ? '（' + escapeHtml(s.error) + '）' : '') + '</li>';
     if (s.type === 'search') {
       return '<li' + cls + '>🔍 搜尋：' + escapeHtml(s.query) +
         (s.error ? '（' + escapeHtml(s.error) + '）' : s.count != null ? '（' + s.count + ' 筆）' : '…') + '</li>';
@@ -123,7 +130,11 @@ function renderWebSteps(steps, done) {
       '" target="_blank" rel="noopener noreferrer">' + escapeHtml(s.title || s.url) + '</a>' +
       (s.error ? '（' + escapeHtml(s.error) + '）' : '') + '</li>';
   }).join('');
-  var summary = '🌐 聯網：搜尋 ' + searches + ' 次' + (fetches ? '、讀取 ' + fetches + ' 個網頁' : '');
+  var count = function (kind) { return tools.filter(function (s) { return s.kind === kind && !s.error; }).length; };
+  var summary = tools.length
+    ? '🧠 AI 的操作：讀取 ' + count('read') + ' 個檔案、修改 ' + count('write') + ' 次' + (count('check') ? '、檢查 ' + count('check') + ' 次' : '') +
+      (searches || fetches ? '、聯網 ' + (searches + fetches) + ' 次' : '')
+    : '🌐 聯網：搜尋 ' + searches + ' 次' + (fetches ? '、讀取 ' + fetches + ' 個網頁' : '');
   return '<details class="web-steps"' + (done ? '' : ' open') + '><summary>' + summary + '</summary><ul>' + items + '</ul></details>';
 }
 
@@ -139,13 +150,15 @@ function createState() {
     catalog: { models: [] },
     contexts: {},
     folder: null,   // 最近一次附加的資料夾；有 handle（Chrome／Edge 在 localhost 或 https）時可以寫回
-    auto: { on: false, round: 0, sending: false }   // 自主模式：寫回 → 檢查 → 有錯就請模型修
+    auto: { on: false, round: 0, sending: false },  // 自主模式：寫回 → 檢查 → 有錯就請模型修
+    agent: { on: false },   // 代理模式：模型用工具自己讀寫資料夾（桌面版、AiLocalSync 的資料夾）
+    desktop: null           // 在桌面版裡開啟時，桌面程式回報的設定
   };
 }
 
 function getEls() {
   var ids = ['sidebar', 'btnNewChat', 'chatList', 'statusText', 'btnSettings', 'btnToggleSidebar', 'selModel',
-    'selPreset', 'chkThink', 'thinkWrap', 'loadedInfo', 'messages', 'composer', 'activityHint', 'attachments', 'txtInput', 'fileInput', 'btnFolder', 'dirInput', 'autoWrap', 'chkAuto', 'txtExpect', 'txtCheckUrl',
+    'selPreset', 'chkThink', 'thinkWrap', 'loadedInfo', 'messages', 'composer', 'activityHint', 'attachments', 'txtInput', 'fileInput', 'btnFolder', 'dirInput', 'folderInfo', 'agentWrap', 'chkAgent', 'autoWrap', 'chkAuto', 'txtExpect', 'txtCheckUrl',
     'btnStop', 'btnSend', 'dlgSettings', 'settingsForm', 'setServer', 'setKey', 'setTemp', 'setQueue', 'setCustomPrompt',
     'btnCancelSettings', 'powerBox', 'powerState', 'btnPower', 'btnUnload', 'chkWeb'];
   var els = {};
@@ -733,14 +746,15 @@ function sendMessage(state, els, refresh) {
   var replyEl = els.messages.lastElementChild;
   var bodyEl = replyEl.querySelector('.body');
   // 對話太長時不再送出最早的幾則，留空間給這次的回答；否則模型寫到一半上下文就滿了
+  var agentOn = !!(state.agent.on && state.folder && state.folder.sync);
   var systemMessage = { role: 'system', content: systemPrompt(state.settings) };
   var contextLength = contextFor(state, state.settings.model);
   var budget = (contextLength - replyReserve(contextLength)) / (chat.scale || 1.05);
   var fit = fitHistory(chat.messages.slice(0, -1).map(function (m) {
-    var x = { role: m.role, content: m.content };
+    var x = { role: m.role, content: m.content + (m.role === 'assistant' ? agentNote(m.steps) : '') };
     if (m.images) x.images = m.images;
     return x;
-  }), budget, chat.skip, estimateMessages([systemMessage]) + (state.settings.web ? 400 : 0));
+  }), budget, chat.skip, estimateMessages([systemMessage]) + (state.settings.web ? 400 : 0) + (agentOn ? 2500 : 0));   // 代理模式另外有工具說明與檔案清單
   chat.skip = fit.skip;
   var payloadMessages = [systemMessage].concat(fit.messages);
 
@@ -776,7 +790,7 @@ function sendMessage(state, els, refresh) {
     paint(true);
     replyEl.appendChild(createMetaEl(reply, state, els));
     refreshLoaded(state, els);
-    if (state.auto.on && !note && currentChat(state) === chat) autoStep(state, els, chat, reply);
+    if (state.auto.on && !agentOn && !note && currentChat(state) === chat) autoStep(state, els, chat, reply);
   }
 
   var canThink = !model || !model.capabilities || hasCap(model, 'thinking');
@@ -790,7 +804,7 @@ function sendMessage(state, els, refresh) {
       messages: payloadMessages,
       think: canThink ? !!state.settings.think : undefined,
       temperature: Number(state.settings.temperature),
-      tools: withTools ? WEB_TOOLS : null,
+      tools: withTools ? (Array.isArray(withTools) ? withTools : WEB_TOOLS) : null,
       signal: controller.signal
     }, function (r) {
       last = r;
@@ -844,8 +858,8 @@ function sendMessage(state, els, refresh) {
     });
   }
 
-  // 依序執行模型要求的工具，結果以 tool 訊息回給模型
-  function runTools(calls) {
+  // 依序執行模型要求的工具，結果以 tool 訊息回給模型。session：代理模式的檔案工具
+  function runTools(calls, session) {
     payloadMessages.push({ role: 'assistant', content: reply.content, tool_calls: calls });
     reply.content = '';
     return calls.reduce(function (p, c) {
@@ -858,9 +872,11 @@ function sendMessage(state, els, refresh) {
         var job;
         if (name === 'web_search' && args.query) job = doSearch(String(args.query)).then(formatWebResults);
         else if (name === 'web_fetch' && args.url) job = doFetch(String(args.url)).then(formatWebPage);
+        else if (session) job = session.call(name, args);
         else job = Promise.resolve('未知的工具或缺少參數：' + name);
         return job.then(function (result) {
           payloadMessages.push({ role: 'tool', tool_name: name, content: result });
+          schedulePaint();
         });
       });
     }, Promise.resolve());
@@ -910,7 +926,64 @@ function sendMessage(state, els, refresh) {
     });
   }
 
-  (state.settings.web ? webAuto() : streamOnce(false)).then(function () {
+  // 代理模式：模型自己讀檔、改檔、檢查，直到它不再呼叫工具；改過檔案而沒檢查時自動檢查，沒過就請它再修
+  function agentRun() {
+    reply.steps = [];
+    var folder = state.folder;
+    var canWriteFolder = !!folder.sync.writable;
+    var session = createAgentSession(folder, {
+      maxChars: Math.max(3000, Math.floor(budget * 0.9)),
+      expect: els.txtExpect.value.trim(),
+      url: els.txtCheckUrl.value.trim(),
+      signal: controller.signal,
+      onStep: function (s) { reply.steps.push(s); schedulePaint(); }
+    });
+    var tools = agentTools(canWriteFolder).filter(function (t) { return canWriteFolder || !/^(edit_file|write_file)$/.test(t.function.name); });
+    if (state.settings.web) tools = tools.concat(WEB_TOOLS);
+    var names = tools.map(function (t) { return t.function.name; });
+    payloadMessages[0].content += '\n\n' + agentPrompt(folder, canWriteFolder) + (state.settings.web ? '\n\n' + webPrompt() : '');
+    var fixes = 0;
+    function round(n) {
+      var withTools = n < MAX_AGENT_ROUNDS;
+      return streamOnce(withTools ? tools : false).then(function (calls) {
+        if (!calls.length && withTools) {
+          calls = textToolCall(reply.content, names);
+          if (calls.length) reply.content = '';
+        }
+        if (calls.length) {
+          return runTools(calls, session).then(function () {
+            trimToolResults(payloadMessages, budget, calls.length);
+            return round(n + 1);
+          });
+        }
+        if (!session.dirty || !withTools) return;
+        els.statusText.textContent = '🧠 檢查 AI 改的內容…';
+        var s = { type: 'tool', kind: 'check', label: '🧪 自動檢查' };
+        reply.steps.push(s);
+        return session.check().then(function (res) {
+          els.statusText.textContent = '已連線，共 ' + state.models.length + ' 個模型';
+          s.label += res.ran ? (res.ok ? '：通過' : '：有問題') : '：沒有可以執行的檢查';
+          if (!res.ran) { reply.check = { ok: true, text: '🧠 已寫入 ' + session.written.join('、') + '。' + res.text }; return; }
+          if (res.ok) { reply.check = { ok: true, text: '🧠 ✔ 檢查通過：' + res.summary + '。修改的檔案：' + session.written.join('、') }; return; }
+          s.error = '未通過';
+          if (fixes >= MAX_AGENT_FIXES) { reply.check = { ok: false, text: '🧠 已自動修正 ' + MAX_AGENT_FIXES + ' 次仍有問題，先停下來：\n' + res.text }; return; }
+          fixes++;
+          payloadMessages.push({ role: 'assistant', content: reply.content });
+          payloadMessages.push({ role: 'user', content: '【自動檢查】你修改的檔案已經存進資料夾並實際執行檢查，發現以下問題：\n\n' + res.text + '\n\n請用工具找出原因並修正，改完再說明。' });
+          reply.content = '';
+          return round(n + 1);
+        });
+      });
+    }
+    return round(0).catch(function (err) {
+      if (err.status === 400 && /tool/i.test(err.message)) {
+        throw new Error('「' + state.settings.model + '」不支援工具呼叫，沒辦法自己讀寫檔案。請改選有工具能力的模型（例如 qwen3.5:9b）。');
+      }
+      throw err;
+    });
+  }
+
+  (agentOn ? agentRun() : state.settings.web ? webAuto() : streamOnce(false)).then(function () {
     finish('');
   }).catch(function (err) {
     if (err.name === 'AbortError') { finish('已停止'); return; }
@@ -962,6 +1035,99 @@ function readFiles(state, els, files) {
       renderAttachments(state, els);
     };
     reader.readAsText(f);
+  });
+}
+
+/** 依目前附加的資料夾與模式，顯示或隱藏輸入框下方的選項。 */
+function updateFolderUi(state, els) {
+  var f = state.folder;
+  var agent = !!(f && f.sync && state.agent.on);
+  if (agent && state.auto.on) { state.auto.on = false; els.chkAuto.checked = false; }
+  els.agentWrap.hidden = !(f && f.sync) || !!state.desktop;   // 桌面版一律由 AI 自己讀寫
+  els.chkAgent.checked = agent;
+  els.autoWrap.hidden = !canWrite(f) || agent;
+  var checks = (agent && f.sync.writable) || state.auto.on;
+  els.txtExpect.hidden = !checks;
+  els.txtCheckUrl.hidden = !(checks && f && f.sync);
+  els.folderInfo.hidden = !agent;
+  els.folderInfo.textContent = '';
+  if (!agent) return;
+  var label = document.createElement('span');
+  label.textContent = '📁 ' + f.sync.root + '：AI 可以自己讀取' + (f.sync.writable ? '、修改' : '（唯讀）') + (f.sync.allowRun ? '、建置與測試' : '');
+  label.title = f.name + '，共 ' + f.entries.length + ' 個檔案' + (f.truncated ? '（檔案太多，只列出一部分）' : '');
+  els.folderInfo.appendChild(label);
+  var model = currentModel(state);
+  if (!modelSupportsTools(model, state.settings.model)) {
+    var warn = document.createElement('span');
+    warn.className = 'warn';
+    warn.textContent = ' ⚠ 目前的模型不支援工具，請換一個';
+    els.folderInfo.appendChild(warn);
+  }
+  var close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'chip-close';
+  close.textContent = '✕';
+  close.title = '不再使用這個資料夾';
+  close.setAttribute('aria-label', '不再使用這個資料夾');
+  close.addEventListener('click', function () {
+    state.folder = null;
+    state.agent.on = false;
+    if (state.desktop) localStorage.removeItem(STORE_DESKTOP_FOLDER);
+    updateFolderUi(state, els);
+  });
+  els.folderInfo.appendChild(close);
+}
+
+/** 有大上下文的 Agent 版本（同名加 -agent）就改用它：讀檔需要比較多空間。 */
+function preferAgentModel(state, els) {
+  var name = state.settings.model;
+  if (!name || /-agent$/.test(name)) return;
+  var alt = name + '-agent';
+  if (!state.models.some(function (m) { return m.name === alt; })) return;
+  state.settings.model = alt;
+  saveSettings(state.settings);
+  els.selModel.value = alt;
+  updateThinkToggle(state, els);
+  renderActivityHint(state, els, latestActivity());
+}
+
+/** 讓 AI 自己讀寫這個資料夾（AiLocalSync 或桌面版開放的）。 */
+function useAgentFolder(state, els, folder) {
+  state.folder = folder;
+  state.agent.on = true;
+  state.attachments = state.attachments.filter(function (a) { return a.image || !a.fromFolder; });
+  preferAgentModel(state, els);
+  updateFolderUi(state, els);
+  renderAttachments(state, els);
+  renderMessages(state, els);
+  els.txtInput.focus();
+}
+
+/** 桌面版：picked 是桌面程式回的 { folder: { name, writable, allowRun }, deviceId, deviceName }。 */
+function attachDesktopFolder(state, els, picked) {
+  var f = picked.folder;
+  return openSyncFolder(state.settings, {
+    deviceId: picked.deviceId, deviceName: picked.deviceName || '這台電腦', root: f.name, writable: !!f.writable, allowRun: !!f.allowRun, hasCheck: true
+  }).then(function (folder) {
+    localStorage.setItem(STORE_DESKTOP_FOLDER, f.name);
+    useAgentFolder(state, els, folder);
+  });
+}
+
+/** 自己勾選要附加哪些檔案（瀏覽器選的資料夾，或關掉代理模式時）。 */
+function chooseFiles(state, els, folder) {
+  var contextLength = contextFor(state, state.settings.model);
+  var chat = currentChat(state);
+  var budget = (contextLength - replyReserve(contextLength)) / ((chat && chat.scale) || 1.05) - 500;
+  return chooseFolderFiles(folder, budget).then(function (files) {
+    if (!files.length) return;
+    state.folder = folder;
+    updateFolderUi(state, els);
+    files.forEach(function (f) { f.fromFolder = true; state.attachments.push(f); });
+    renderAttachments(state, els);
+    // 已經顯示的回答補上「寫回」按鈕
+    if (canWrite(folder)) renderMessages(state, els);
+    els.txtInput.focus();
   });
 }
 
@@ -1023,6 +1189,7 @@ function bindEvents(state, els) {
     saveSettings(state.settings);
     updateThinkToggle(state, els);
     renderActivityHint(state, els, latestActivity());
+    updateFolderUi(state, els);
   });
   els.chkThink.addEventListener('change', function () {
     state.settings.think = els.chkThink.checked;
@@ -1067,23 +1234,26 @@ function bindEvents(state, els) {
   els.btnStop.addEventListener('click', function () { if (state.controller) state.controller.abort(); });
   els.btnFolder.title += canWriteBack() ? '；之後可以把 AI 改好的檔案直接寫回這個資料夾' : '';
   els.btnFolder.addEventListener('click', function () {
-    pickFolder(els.dirInput, state.settings).then(function (folder) {
-      if (!folder) return;
-      var contextLength = contextFor(state, state.settings.model);
-      var chat = currentChat(state);
-      var budget = (contextLength - replyReserve(contextLength)) / ((chat && chat.scale) || 1.05) - 500;
-      return chooseFolderFiles(folder, budget).then(function (files) {
-        if (!files.length) return;
-        state.folder = folder;
-        els.autoWrap.hidden = !canWrite(folder);
-        els.txtCheckUrl.hidden = !(state.auto.on && folder.sync);
-        files.forEach(function (f) { state.attachments.push(f); });
-        renderAttachments(state, els);
-        // 已經顯示的回答補上「寫回」按鈕
-        if (canWrite(folder)) renderMessages(state, els);
-        els.txtInput.focus();
+    var job = state.desktop
+      // 桌面版：用系統的視窗選資料夾，選好就交給 AI 自己讀寫
+      ? desktopCall('pickFolder').then(function (r) {
+        if (r.cancelled) return null;
+        return attachDesktopFolder(state, els, r);
+      })
+      : pickFolder(els.dirInput, state.settings).then(function (folder) {
+        if (!folder) return;
+        // AiLocalSync 的資料夾：預設讓 AI 自己讀寫（代理模式），不用勾檔案
+        if (folder.sync) { useAgentFolder(state, els, folder); return; }
+        state.agent.on = false;
+        return chooseFiles(state, els, folder);
       });
-    }).catch(function (err) { alert('無法讀取資料夾：' + err.message); });
+    job.catch(function (err) { alert('無法讀取資料夾：' + err.message); });
+  });
+
+  els.chkAgent.addEventListener('change', function () {
+    state.agent.on = els.chkAgent.checked;
+    updateFolderUi(state, els);
+    if (!state.agent.on && state.folder) chooseFiles(state, els, state.folder).catch(function (err) { alert('無法讀取資料夾：' + err.message); });
   });
 
   els.chkAuto.addEventListener('change', function () {
@@ -1094,8 +1264,7 @@ function bindEvents(state, els) {
     }
     state.auto.on = els.chkAuto.checked;
     state.auto.round = 0;
-    els.txtExpect.hidden = !state.auto.on;
-    els.txtCheckUrl.hidden = !(state.auto.on && state.folder && state.folder.sync);
+    updateFolderUi(state, els);
   });
 
   els.fileInput.addEventListener('change', function () {
@@ -1113,7 +1282,20 @@ function init() {
   els.selPreset.value = (PRESETS[state.settings.preset] || state.settings.preset === 'custom') ? state.settings.preset : 'dotnet';
   if (window.marked) window.marked.setOptions({ gfm: true, breaks: false });
   bindEvents(state, els);
-  loadModels(state, els).then(function () { refreshLoaded(state, els); renderActivityHint(state, els, latestActivity()); });
+  var modelsReady = loadModels(state, els).then(function () { refreshLoaded(state, els); renderActivityHint(state, els, latestActivity()); });
+  // 桌面版：按鈕改成直接選專案資料夾；上次用的資料夾還開放著就自動接回來
+  desktopHello().then(function (info) {
+    if (!info) return;
+    state.desktop = info;
+    els.btnFolder.textContent = '📁 專案資料夾';
+    els.btnFolder.title = '選一個專案資料夾，AI 會自己讀取、修改裡面的檔案並檢查';
+    var last = localStorage.getItem(STORE_DESKTOP_FOLDER);
+    var folder = (info.folders || []).filter(function (f) { return f.name === last; })[0];
+    if (!folder) return;
+    return modelsReady.then(function () {
+      return attachDesktopFolder(state, els, { folder: folder, deviceId: info.deviceId, deviceName: info.deviceName });
+    }).catch(function () { /* 還沒連上或資料夾不見了：使用者再選一次即可 */ });
+  });
   onActivity(function (data) { renderActivityHint(state, els, data); });
   // 服務開關只在伺服器本機（localhost）開啟時顯示
   fetch('gateway/info', { headers: apiHeaders(state.settings, false) })

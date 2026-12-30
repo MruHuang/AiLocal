@@ -38,9 +38,9 @@ if ($WebOnly) {
 
     # AiLocalSync 的下載檔：還沒有、或工具的原始碼比它新時重新建置（wwwroot 不需要系統管理員權限）
     $toolSrc = Join-Path $repoRoot 'tools\AiLocalSync'
-    $toolExe = Join-Path $dst 'downloads\AiLocalSync.exe'
+    $toolExe = Join-Path $dst 'downloads\AiLocalDesktop.exe'   # 兩個下載檔一起建置，看比較晚產生的這一個
     if (Test-Path $toolSrc) {
-        $newest = Get-ChildItem $toolSrc -File | Where-Object { $_.Extension -in '.cs', '.csproj' } |
+        $newest = Get-ChildItem $toolSrc, (Join-Path $repoRoot 'tools\AiLocalDesktop') -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.cs', '.csproj' } |
             Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
         if (-not (Test-Path $toolExe) -or ($newest -and $newest.LastWriteTimeUtc -gt (Get-Item $toolExe).LastWriteTimeUtc)) {
             try {

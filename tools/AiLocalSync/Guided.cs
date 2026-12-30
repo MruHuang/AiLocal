@@ -96,14 +96,14 @@ public static class Guided
     /// 失敗不影響使用。回傳安裝後的路徑；已經是從那裡執行、或複製不了時回傳 null。
     /// 環境變數 AILOCALSYNC_INSTALL_DIR、AILOCALSYNC_DESKTOP_DIR 可以改位置（自動測試用，免得動到真正的桌面）。
     /// </summary>
-    public static string? InstallCopy(string exePath, long payloadStart, Action<string> say)
+    public static string? InstallCopy(string exePath, long payloadStart, Action<string> say, string appName = "AiLocalSync", string description = "把這台電腦的資料夾開放給 AiLocal 網頁")
     {
         try
         {
             var dir = Environment.GetEnvironmentVariable("AILOCALSYNC_INSTALL_DIR") is { Length: > 0 } custom
                 ? custom
-                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AiLocalSync");
-            var target = Path.Combine(dir, "AiLocalSync.exe");
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), appName);
+            var target = Path.Combine(dir, appName + ".exe");
             if (Path.GetFullPath(exePath).Equals(Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase)) return null;
             Directory.CreateDirectory(dir);
             using (var src = new FileStream(exePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
@@ -120,8 +120,8 @@ public static class Guided
                     done += n;
                 }
             }
-            var shortcut = CreateShortcut(target, dir);
-            say(shortcut is null ? $"已安裝到 {target}，之後執行它就可以連線。" : "已在桌面建立捷徑「AiLocalSync」，之後按兩下它就可以連線。");
+            var shortcut = CreateShortcut(target, dir, appName, description);
+            say(shortcut is null ? $"已安裝到 {target}，之後執行它就可以連線。" : $"已在桌面建立捷徑「{appName}」，之後按兩下它就可以連線。");
             return target;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
@@ -132,7 +132,7 @@ public static class Guided
     }
 
     /// <summary>用 Windows 內建的 WScript.Shell 建立桌面捷徑；不是 Windows 或建立失敗就回傳 null。</summary>
-    private static string? CreateShortcut(string target, string workDir)
+    private static string? CreateShortcut(string target, string workDir, string appName, string description)
     {
         if (!OperatingSystem.IsWindows()) return null;
         try
@@ -141,7 +141,7 @@ public static class Guided
                 ? custom
                 : Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
             if (desktop.Length == 0) return null;
-            var path = Path.Combine(desktop, "AiLocalSync.lnk");
+            var path = Path.Combine(desktop, appName + ".lnk");
             var shellType = Type.GetTypeFromProgID("WScript.Shell");
             if (shellType is null) return null;
             var shell = Activator.CreateInstance(shellType);
@@ -151,7 +151,7 @@ public static class Guided
             var t = link.GetType();
             t.InvokeMember("TargetPath", BindingFlags.SetProperty, null, link, [target]);
             t.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, link, [workDir]);
-            t.InvokeMember("Description", BindingFlags.SetProperty, null, link, ["把這台電腦的資料夾開放給 AiLocal 網頁"]);
+            t.InvokeMember("Description", BindingFlags.SetProperty, null, link, [description]);
             t.InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
             return path;
         }

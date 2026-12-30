@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AiLocal</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <p id="msg" style="margin:3rem auto;max-width:32rem;text-align:center">正在開啟 AiLocal …</p>
+  <script type="module">
+    // 桌面版啟動時先開這一頁：把程式裡保存的 API Key 放進網頁的設定，再進對話頁。一般瀏覽器開到這裡直接進對話頁。
+    import { loadSettings, saveSettings } from './common.js';
+    import { desktopHello } from './desktop.js';
+    desktopHello().then(function (info) {
+      if (info) {
+        var settings = loadSettings();
+        // 桌面版一律連目前這個伺服器，Key 以程式裡的為準
+        if (settings.server || settings.apiKey !== info.apiKey) {
+          settings.server = '';
+          settings.apiKey = info.apiKey;
+          saveSettings(settings);
+        }
+      }
+      location.replace('index.html');
+    });
+  </script>
+</body>
+</html>

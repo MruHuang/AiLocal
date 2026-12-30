@@ -16,6 +16,9 @@ public sealed class AgentClient(SyncConfig config, string? apiKey, FileService f
     CheckService? checks = null, IReadOnlyCollection<string>? runnableFolders = null)
 {
     public const int ProtocolVersion = 1;
+
+    /// <summary>伺服器接受連線（收到 welcome）時呼叫；桌面版用來知道資料夾已經可以用了。</summary>
+    public Action? OnConnected { get; set; }
     private const int MaxMessageBytes = 8 * 1024 * 1024;
     private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -139,6 +142,7 @@ public sealed class AgentClient(SyncConfig config, string? apiKey, FileService f
             {
                 log($"已連線到 {new Uri(config.Server).Authority}，裝置「{config.DeviceName}」開放 {roots.Count} 個資料夾。按 Ctrl+C 結束");
                 doc.Dispose();
+                OnConnected?.Invoke();
                 continue;
             }
             if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("type", out type) && type.ValueKind == JsonValueKind.String && type.GetString() == "cancel")

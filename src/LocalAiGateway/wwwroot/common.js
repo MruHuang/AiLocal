@@ -644,7 +644,8 @@ function showInstallGuide() {
 
 function setupInstall() {
   var nav = document.querySelector('.app-nav');
-  if (!nav || nav.querySelector('.nav-install') || isStandalone()) return;
+  // 已經是 App，或在桌面版的視窗裡（WebView2）：不用再安裝
+  if (!nav || nav.querySelector('.nav-install') || isStandalone() || (window.chrome && window.chrome.webview)) return;
   var btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'btn small nav-install';

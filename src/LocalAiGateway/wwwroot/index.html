@@ -35,7 +35,7 @@
         <div class="status" id="statusText" role="status" aria-live="polite">連線中…</div>
         <a class="btn block guide-link" href="guide.html">📖 VS Code 連線教學</a>
         <a class="btn block guide-link" href="api-guide.html">🔌 API 串接說明</a>
-        <a class="btn block guide-link" href="sync.html">🔗 連接我的電腦</a>
+        <a class="btn block guide-link" href="sync.html">🖥 桌面版／連接我的電腦</a>
         <button type="button" class="btn block" id="btnSettings">⚙ 設定</button>
       </div>
     </aside>
@@ -73,6 +73,10 @@
           <input type="file" id="fileInput" multiple hidden>
           <button type="button" class="btn" id="btnFolder" title="選一個資料夾，勾選要給 AI 看的程式檔">📁 附加資料夾</button>
           <input type="file" id="dirInput" webkitdirectory multiple hidden>
+          <span class="folder-info" id="folderInfo" hidden></span>
+          <label class="auto-toggle" id="agentWrap" hidden title="AI 用工具自己看檔案清單、讀檔、修改並檢查，不用你勾選檔案。關掉就改成自己勾選要附加的檔案。">
+            <input type="checkbox" id="chkAgent"> 🧠 AI 自己讀寫
+          </label>
           <label class="auto-toggle" id="autoWrap" hidden title="AI 回答後自動把檔案寫回資料夾、開啟網頁檢查有沒有錯誤，有錯就請 AI 修正，直到通過或達到上限">
             <input type="checkbox" id="chkAuto"> 🤖 自主模式
           </label>

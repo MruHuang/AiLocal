@@ -218,7 +218,7 @@ AiLocalSync remove docs     # 取消開放
 
 ## 給使用者的下載頁
 
-閘道的 `sync.html`（對話頁側欄「🔗 連接我的電腦」）提供下載與一步一步的 PowerShell 指令，並列出目前連線的裝置。下載檔由 `scripts/publish-sync-tool.ps1` 建置到閘道的 `wwwroot\downloads`（安裝與更新時自動執行）。
+閘道的 `sync.html`（對話頁側欄「🖥 桌面版／連接我的電腦」）提供下載與一步一步的 PowerShell 指令，並列出目前連線的裝置。主要的下載是桌面版 `AiLocalDesktop.exe`（`tools/AiLocalDesktop`）：一個內嵌網頁的視窗，連線、檔案讀寫與檢查用的是和 AiLocalSync 同一份程式碼，資料夾改用系統的選擇視窗挑選；命令列的 `AiLocalSync.exe` 仍然可以下載。下載檔由 `scripts/publish-sync-tool.ps1` 建置到閘道的 `wwwroot\downloads`（安裝與更新時自動執行）。
 
 ## 在對話頁使用
 

@@ -64,16 +64,16 @@ function loadInfo() {
 
 /** 下載檔的版本與大小；伺服器還沒放上程式時提醒。 */
 function loadDownloadInfo() {
-  var el = document.getElementById('downloadInfo');
-  fetch('downloads/AiLocalSync.json', { cache: 'no-store' }).then(function (res) {
-    if (!res.ok) throw new Error(String(res.status));
-    return res.json();
-  }).then(function (info) {
-    el.textContent = '版本 ' + (info.version || '?') + '，' + formatBytes(info.size);
-  }).catch(function () {
-    document.getElementById('btnDownload').disabled = true;
-    dlStatusEl.className = 'test-result error';
-    dlStatusEl.textContent = '這台伺服器還沒有放上 AiLocalSync 的下載檔。請伺服器管理者在專案資料夾執行 scripts\\update-server.ps1 -WebOnly（或重新執行 install.cmd）。';
+  [['AiLocalDesktop', 'downloadInfo', 'btnDownload'], ['AiLocalSync', 'toolInfo', 'btnDownloadTool']].forEach(function (item) {
+    fetch('downloads/' + item[0] + '.json', { cache: 'no-store' }).then(function (res) {
+      if (!res.ok) throw new Error(String(res.status));
+      return res.json();
+    }).then(function (info) {
+      document.getElementById(item[1]).textContent = '版本 ' + (info.version || '?') + '，' + formatBytes(info.size);
+    }).catch(function () {
+      document.getElementById(item[2]).disabled = true;
+      document.getElementById(item[1]).textContent = '這台伺服器還沒有放上 ' + item[0] + ' 的下載檔。請伺服器管理者在專案資料夾執行 scripts\\update-server.ps1 -WebOnly（或重新執行 install.cmd）。';
+    });
   });
 }
 
@@ -91,8 +91,7 @@ function setupTrailer(serverUrl, apiKey) {
 }
 
 /** 先用填入的位址與 Key 向伺服器確認，沒問題才把設定附在程式後面交給瀏覽器下載。 */
-function downloadConfigured() {
-  var btn = document.getElementById('btnDownload');
+function downloadConfigured(file, btn) {
   var s = server();
   var apiKey = keyEl.value.trim();
   function fail(text) { dlStatusEl.className = 'test-result error'; dlStatusEl.textContent = '✖ ' + text; btn.disabled = false; }
@@ -109,7 +108,7 @@ function downloadConfigured() {
     if (res.status === 404) throw new Error('這台伺服器的版本還不支援 AiLocalSync，請管理者更新。');
     if (!res.ok) throw new Error('伺服器回應錯誤（' + res.status + '）。');
     dlStatusEl.textContent = 'Key 沒問題，準備下載檔 …';
-    return fetch('downloads/AiLocalSync.exe', { cache: 'no-store' });
+    return fetch('downloads/' + file, { cache: 'no-store' });
   }, function () {
     throw new Error('連不到 ' + s + '，請確認位址正確、這台電腦開得了那個網址。');
   }).then(function (res) {
@@ -119,13 +118,13 @@ function downloadConfigured() {
     var blob = new Blob([buf, setupTrailer(s, apiKey)], { type: 'application/octet-stream' });
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = 'AiLocalSync.exe';
+    a.download = file;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
     dlStatusEl.className = 'test-result ok';
-    dlStatusEl.textContent = '✔ 已開始下載 AiLocalSync.exe（已帶入 ' + s + (apiKey ? ' 與你的 Key' : '') + '）。接著做下面的步驟 ②。';
+    dlStatusEl.textContent = '✔ 已開始下載 ' + file + '（已帶入 ' + s + (apiKey ? ' 與你的 Key' : '') + '）。' + (file === 'AiLocalDesktop.exe' ? '接著做下面的步驟 ②。' : '下載完按兩下執行。');
     btn.disabled = false;
     loadDevices();
   }).catch(function (err) { fail(err.message); });
@@ -172,7 +171,8 @@ keyEl.value = loadSettings().apiKey || '';
 [writeEl, runEl].forEach(function (el) { el.addEventListener('change', render); });
 keyEl.addEventListener('change', function () { loadInfo(); loadDevices(); });
 document.getElementById('btnRefresh').addEventListener('click', loadDevices);
-document.getElementById('btnDownload').addEventListener('click', downloadConfigured);
+document.getElementById('btnDownload').addEventListener('click', function (e) { downloadConfigured('AiLocalDesktop.exe', e.currentTarget); });
+document.getElementById('btnDownloadTool').addEventListener('click', function (e) { downloadConfigured('AiLocalSync.exe', e.currentTarget); });
 
 document.querySelectorAll('[data-copy]').forEach(function (btn) {
   btn.addEventListener('click', function () {

@@ -782,3 +782,172 @@ export function syncCheckSummary(results) {
     return (r.skipped ? '－ ' : r.passed ? '✔ ' : '✖ ') + name + (r.durationMs ? '（' + (r.durationMs / 1000).toFixed(1) + ' 秒）' : '');
   }).join('、');
 }
+
+// ---------- 代理模式：模型用工具自己讀寫資料夾（桌面版與 AiLocalSync 的資料夾） ----------
+
+/** 把模型給的路徑整理成資料夾裡的相對路徑（/ 分隔）；不合法（往上層、磁碟機、空的）回傳空字串。 */
+export function cleanToolPath(path) {
+  var p = String(path == null ? '' : path).trim().replace(/^["'`]+|["'`]+$/g, '').replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/^\/+/, '').replace(/\/+$/, '');
+  if (!p || /^[a-z]:/i.test(p)) return '';
+  var parts = p.split('/');
+  for (var i = 0; i < parts.length; i++) if (!parts[i] || parts[i] === '.' || parts[i] === '..') return '';
+  return parts.join('/');
+}
+
+/**
+ * 模型給的路徑對到資料夾裡實際的檔案：大小寫不同、前面多寫一層資料夾名稱、或只寫檔名（而且只有一個同名檔）都算。
+ * 找不到時回傳空字串。
+ */
+export function resolveToolPath(path, paths) {
+  var p = cleanToolPath(path);
+  if (!p) return '';
+  var lower = p.toLowerCase();
+  var i;
+  for (i = 0; i < paths.length; i++) if (paths[i].toLowerCase() === lower) return paths[i];
+  var rest = lower;
+  while (rest.indexOf('/') >= 0) {
+    rest = rest.slice(rest.indexOf('/') + 1);
+    for (i = 0; i < paths.length; i++) if (paths[i].toLowerCase() === rest) return paths[i];
+  }
+  var tails = paths.filter(function (x) { var l = x.toLowerCase(); return l.length > lower.length && l.slice(-lower.length - 1) === '/' + lower; });
+  return tails.length === 1 ? tails[0] : '';
+}
+
+/** 檔案清單寫成給模型看的文字（每行一個路徑與大小）。prefix 只列某個子資料夾；超過 max 筆時註明。 */
+export function folderTree(entries, prefix, max) {
+  prefix = cleanToolPath(prefix);
+  max = max || 300;
+  var list = (entries || []).filter(function (e) {
+    return !prefix || e.path.toLowerCase().indexOf(prefix.toLowerCase() + '/') === 0;
+  }).filter(function (e) { return folderSkipReason(e.path, e.size) !== '建置產物或套件資料夾'; });
+  list.sort(function (a, b) { return a.path < b.path ? -1 : a.path > b.path ? 1 : 0; });
+  if (!list.length) return prefix ? '「' + prefix + '」底下沒有檔案（或沒有這個資料夾）。' : '資料夾是空的。';
+  var lines = list.slice(0, max).map(function (e) {
+    var size = e.size >= 1024 ? Math.round(e.size / 1024) + ' KB' : (e.size || 0) + ' B';
+    return e.path + '（' + size + (folderSkipReason(e.path, e.size) ? '，不是可讀的文字檔' : '') + '）';
+  });
+  if (list.length > max) lines.push('…還有 ' + (list.length - max) + ' 個檔案沒有列出，請用 list_files 指定子資料夾。');
+  return lines.join('\n');
+}
+
+/**
+ * 取出檔案的一段給模型看：從第 startLine 行（1 起算）開始，最多 maxChars 個字元，只在行尾切開。
+ * 回傳 { text, from, to, total, more }；more 表示後面還有。
+ */
+export function sliceLines(text, startLine, maxChars) {
+  var lines = String(text == null ? '' : text).split('\n');
+  var from = Math.min(Math.max(1, Math.floor(Number(startLine)) || 1), Math.max(1, lines.length));
+  var out = [];
+  var used = 0;
+  var i = from - 1;
+  for (; i < lines.length; i++) {
+    var len = lines[i].length + 1;
+    if (out.length && used + len > maxChars) break;
+    out.push(lines[i]);
+    used += len;
+  }
+  return { text: out.join('\n').slice(0, Math.max(maxChars, 200)), from: from, to: from + out.length - 1, total: lines.length, more: i < lines.length };
+}
+
+function countOf(text, part) {
+  var n = 0;
+  for (var at = text.indexOf(part); at >= 0; at = text.indexOf(part, at + part.length)) n++;
+  return n;
+}
+
+/**
+ * 把檔案裡的一段文字換掉。oldText 必須剛好出現一次；換行符號不同（CRLF／LF）或每行結尾多了空白也對得上。
+ * 回傳 { ok: true, text } 或 { ok: false, error }。
+ */
+export function applyEdit(text, oldText, newText) {
+  text = String(text == null ? '' : text);
+  oldText = String(oldText == null ? '' : oldText);
+  newText = String(newText == null ? '' : newText);
+  if (!oldText.trim()) return { ok: false, error: 'old_text 是空的。要建立新檔案或整個重寫請用 write_file。' };
+  var crlf = text.indexOf('\r\n') >= 0;
+  var body = text.replace(/\r\n/g, '\n');
+  var oldN = oldText.replace(/\r\n/g, '\n');
+  var newN = newText.replace(/\r\n/g, '\n');
+  var n = countOf(body, oldN);
+  if (n === 0) {
+    // 模型常把行尾空白弄丟：兩邊都去掉行尾空白再比一次
+    var strip = function (s) { return s.replace(/[ \t]+$/gm, ''); };
+    var body2 = strip(body);
+    var old2 = strip(oldN).replace(/^\n+|\n+$/g, '');
+    if (old2 && countOf(body2, old2) === 1) { body = body2; oldN = old2; newN = newN.replace(/^\n+|\n+$/g, ''); n = 1; }
+  }
+  if (n === 0) return { ok: false, error: '檔案裡找不到 old_text 的內容。請先用 read_file 看目前的內容，old_text 要和檔案裡的文字完全相同（包含縮排）。' };
+  if (n > 1) return { ok: false, error: 'old_text 在檔案裡出現 ' + n + ' 次，無法確定要改哪一處。請多包含前後幾行，讓它只出現一次。' };
+  var at = body.indexOf(oldN);
+  var result = body.slice(0, at) + newN + body.slice(at + oldN.length);
+  return { ok: true, text: crlf ? result.replace(/\n/g, '\r\n') : result };
+}
+
+/** 在一個檔案裡找文字（不分大小寫），回傳「路徑:行號: 內容」；最多 max 筆。 */
+export function grepLines(path, text, query, max) {
+  var q = String(query || '').toLowerCase();
+  var out = [];
+  if (!q) return out;
+  var lines = String(text || '').split('\n');
+  for (var i = 0; i < lines.length && out.length < max; i++) {
+    if (lines[i].toLowerCase().indexOf(q) >= 0) out.push(path + ':' + (i + 1) + ': ' + lines[i].trim().slice(0, 200));
+  }
+  return out;
+}
+
+/**
+ * 模型沒有用正式的工具呼叫，而是把呼叫寫成內文的 JSON（{"name": …, "arguments": {…}}，可能包在 ``` 裡）時取出來。
+ * 只有整段回答就是一個（或幾個）這樣的 JSON 時才算，避免把說明文字裡的範例當成呼叫。names 是允許的工具名稱。
+ */
+export function textToolCall(content, names) {
+  var text = String(content || '').trim();
+  var fence = text.match(/^```[a-z]*\s*\n([\s\S]*?)\n```$/i);
+  if (fence) text = fence[1].trim();
+  text = text.replace(/^<tool_call>\s*|\s*<\/tool_call>$/g, '').trim();
+  if (text.charAt(0) !== '{' && text.charAt(0) !== '[') return [];
+  var data;
+  try { data = JSON.parse(text); } catch (e) { return []; }
+  var list = Array.isArray(data) ? data : [data];
+  var calls = [];
+  for (var i = 0; i < list.length; i++) {
+    var c = list[i] && list[i].function ? list[i].function : list[i];
+    if (!c || typeof c.name !== 'string' || names.indexOf(c.name) < 0) return [];
+    var args = c.arguments !== undefined ? c.arguments : c.parameters;
+    if (typeof args === 'string') { try { args = JSON.parse(args); } catch (e2) { args = {}; } }
+    calls.push({ function: { name: c.name, arguments: args && typeof args === 'object' ? args : {} } });
+  }
+  return calls;
+}
+
+/** 這一輪代理做了什麼的一句話（接在回答後面送給模型，下一輪它才知道自己讀過、改過哪些檔案）。 */
+export function agentNote(steps) {
+  var read = [];
+  var wrote = [];
+  (steps || []).forEach(function (s) {
+    if (s.type !== 'tool' || s.error || !s.path) return;
+    var list = s.kind === 'write' ? wrote : s.kind === 'read' ? read : null;
+    if (list && list.indexOf(s.path) < 0) list.push(s.path);
+  });
+  if (!read.length && !wrote.length) return '';
+  return '\n\n（這一輪我用工具' + (read.length ? '讀了 ' + read.slice(0, 20).join('、') : '') +
+    (read.length && wrote.length ? '；' : '') + (wrote.length ? '修改或建立了 ' + wrote.slice(0, 20).join('、') : '') +
+    '。檔案內容可能已經變動，需要時請重新讀取。）';
+}
+
+/**
+ * 提示放不下時，把最早的工具結果換成一行說明（模型需要可以再讀一次）。直接改 messages，回傳省略了幾則。
+ * keepLast：最後幾則工具結果不動（模型正在用）。
+ */
+export function trimToolResults(messages, budget, keepLast) {
+  var tools = [];
+  messages.forEach(function (m, i) { if (m.role === 'tool' && !m.elided) tools.push(i); });
+  var n = 0;
+  for (var k = 0; k < tools.length - (keepLast || 0) && estimateMessages(messages) > budget; k++) {
+    var m = messages[tools[k]];
+    if (String(m.content).length < 300) continue;
+    m.content = '（這段工具結果已省略以節省空間；需要時請重新呼叫工具。）';
+    m.elided = true;
+    n++;
+  }
+  return n;
+}

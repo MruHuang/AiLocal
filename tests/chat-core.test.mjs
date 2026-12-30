@@ -272,5 +272,57 @@ eq(syncCheckSummary([{ name: 'dotnet-build', passed: true, durationMs: 2300 }, {
   eq(activityAdvice({ active: [A('a', true)] }, 'a').waiting, null, '沒有排隊');
 }
 
+// ---------- 代理模式 ----------
+{
+  const core = await import('../src/LocalAiGateway/wwwroot/chat-core.js');
+  const { cleanToolPath, resolveToolPath, folderTree, sliceLines, applyEdit, grepLines, textToolCall, agentNote, trimToolResults } = core;
+  eq(cleanToolPath('./src\\app.js'), 'src/app.js', '路徑整理');
+  eq(cleanToolPath('../x'), '', '不可以往上層');
+  eq(cleanToolPath('C:\\x\\y'), '', '不可以是磁碟機路徑');
+  eq(cleanToolPath('"a/b.txt"'), 'a/b.txt', '去掉引號');
+  const paths = ['Program.cs', 'src/App.js', 'src/util/a.js', 'test/a.js', 'README.md'];
+  eq(resolveToolPath('program.cs', paths), 'Program.cs', '大小寫不同');
+  eq(resolveToolPath('Calc/Program.cs', paths), 'Program.cs', '多寫一層資料夾');
+  eq(resolveToolPath('App.js', paths), 'src/App.js', '只寫檔名而且唯一');
+  eq(resolveToolPath('a.js', paths), '', '同名檔不只一個');
+  eq(resolveToolPath('nope.js', paths), '', '不存在');
+  const entries = [{ path: 'b.js', size: 10 }, { path: 'a/x.cs', size: 4096 }, { path: 'node_modules/m/i.js', size: 5 }, { path: 'logo.png', size: 99 }];
+  const tree = folderTree(entries, '', 10);
+  ok(tree.indexOf('a/x.cs（4 KB）') >= 0 && tree.indexOf('b.js（10 B）') >= 0, '清單有路徑與大小：' + tree);
+  ok(tree.indexOf('node_modules') < 0, '清單略過套件資料夾');
+  ok(tree.indexOf('logo.png') >= 0 && tree.indexOf('不是可讀的文字檔') >= 0, '二進位檔有標示');
+  ok(folderTree(entries, 'a', 10).split('\n').length === 1, '只列子資料夾');
+  ok(folderTree(entries, 'zzz', 10).indexOf('沒有') >= 0, '子資料夾不存在');
+  ok(folderTree(entries, '', 1).indexOf('還有 2 個') >= 0, '超過上限有註明');
+  const body = ['l1', 'l2', 'l3', 'l4', 'l5'].join('\n');
+  eq(sliceLines(body, 1, 1000).more, false, '整份放得下');
+  const part = sliceLines(body, 2, 7);
+  eq([part.text, part.from, part.to, part.total, part.more], ['l2\nl3', 2, 3, 5, true], '只取一段');
+  eq(sliceLines(body, 99, 100).from, 5, '起始行超過時停在最後一行');
+  eq(applyEdit('a\nb\nc', 'b', 'B'), { ok: true, text: 'a\nB\nc' }, '替換一處');
+  eq(applyEdit('a\r\nb\r\nc', 'a\nb', 'x\ny').text, 'x\r\ny\r\nc', 'CRLF 檔案用 LF 的 old_text');
+  ok(!applyEdit('a b a', 'a', 'x').ok, '出現兩次不改');
+  ok(!applyEdit('abc', 'zzz', 'x').ok, '找不到不改');
+  ok(!applyEdit('abc', '  ', 'x').ok, 'old_text 空白不改');
+  eq(applyEdit('if (x) {  \n  y();\n}', 'if (x) {\n  y();', 'if (z) {\n  y();').text, 'if (z) {\n  y();\n}', '行尾空白不同也對得上');
+  eq(grepLines('a.js', 'foo\nBar foo\nbaz', 'FOO', 5), ['a.js:1: foo', 'a.js:2: Bar foo'], '搜尋不分大小寫');
+  eq(grepLines('a.js', 'x\nx\nx', 'x', 2).length, 2, '搜尋有上限');
+  const names = ['read_file', 'write_file'];
+  eq(textToolCall('{"name":"read_file","arguments":{"path":"a.js"}}', names), [{ function: { name: 'read_file', arguments: { path: 'a.js' } } }], '內文 JSON 的工具呼叫');
+  eq(textToolCall('```json\n{"name":"read_file","arguments":{"path":"a.js"}}\n```', names).length, 1, '包在圍欄裡');
+  eq(textToolCall('{"name":"write_file","arguments":"{\\"path\\":\\"a\\",\\"content\\":\\"{}\\"}"}', names)[0].function.arguments.content, '{}', '參數是字串');
+  eq(textToolCall('說明：{"name":"read_file","arguments":{}}', names), [], '有其他文字時不算');
+  eq(textToolCall('{"name":"rm","arguments":{}}', names), [], '不認識的工具不算');
+  eq(textToolCall('{"a":1}', names), [], '不是工具呼叫');
+  const note = agentNote([{ type: 'tool', kind: 'read', path: 'a.js' }, { type: 'tool', kind: 'read', path: 'a.js' }, { type: 'tool', kind: 'write', path: 'b.js' }, { type: 'tool', kind: 'write', path: 'c.js', error: 'x' }, { type: 'search', query: 'q' }]);
+  ok(note.indexOf('讀了 a.js；') >= 0 && note.indexOf('修改或建立了 b.js') >= 0 && note.indexOf('c.js') < 0, '代理摘要：' + note);
+  eq(agentNote([{ type: 'search', query: 'q' }]), '', '沒有檔案操作就沒有摘要');
+  const big = 'x'.repeat(4000);
+  const msgs = [{ role: 'system', content: 's' }, { role: 'tool', content: big }, { role: 'tool', content: big }, { role: 'tool', content: big }];
+  eq(trimToolResults(msgs, 1500, 1), 2, '省略最早的工具結果');
+  ok(msgs[1].elided && msgs[2].elided && msgs[3].content === big, '最後一則不動');
+  eq(trimToolResults(msgs, 1500, 1), 0, '已省略的不重複算');
+}
+
 console.log(failed ? failed + ' FAILED' : 'ALL PASSED');
 process.exit(failed ? 1 : 0);

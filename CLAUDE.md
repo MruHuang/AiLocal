@@ -41,6 +41,8 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 | `ActivityEndpoints.cs` | 運作狀態 `GET /gateway/activity`：`ActivityTracker` 記下經過閘道的模型請求（`Proxy` 與 `OllamaApi.ChatAsync`），`GpuMonitor` 用 nvidia-smi 讀顯示卡（快取 2 秒），加上 Ollama `/api/ps` 的已載入模型 |
 | `wwwroot/sync.html`、`sync.js`、`scripts/publish-sync-tool.ps1` | 「🔗 連接我的電腦」頁（對話頁側欄）。使用者要求「最簡單的操作」（2026-12-29）：填 Key → 網頁先向伺服器確認 Key → 下載已經帶好設定的 `AiLocalSync.exe` → 按兩下 → 把資料夾拖進視窗。做法是網頁把 `#AILOCALSYNC-SETUP#＜base64 JSON＞#END#`（伺服器位址、Key）接在執行檔後面，程式不加參數執行時走 `Guided.cs` 的引導流程：讀出設定（Key 改存 DPAPI）、問資料夾、把不含 Key 的副本裝到 `%LOCALAPPDATA%\AiLocalSync` 並建立桌面捷徑。執行檔是內含 .NET 執行階段的單一檔案（約 35 MB，使用者不用裝任何東西；沒有簽章，SmartScreen 會警告）。PowerShell 指令的做法收在頁面的「進階」。下載檔 `wwwroot\downloads\AiLocalSync.exe`（加 `AiLocalSync.json`：版本、大小、SHA256）不在 repo 裡，由 `publish-sync-tool.ps1` 建置；`install.ps1`、`update-gateway.ps1` 會呼叫它，`update-server.ps1 -WebOnly` 在下載檔不存在或工具原始碼比較新時也會重建。工具的 CLI 有改要同步更新這一頁 |
 | `wwwroot/sync-folder.js` | 對話頁連到 AiLocalSync：列出裝置開放的資料夾、讀寫檔案、執行檢查（`/gateway/sync/*`） |
+| `tools/AiLocalDesktop`、`wwwroot/desktop.html`、`desktop.js` | 桌面版（WinForms + WebView2，`AiLocalDesktop.exe`）：視窗裡開伺服器的網頁，背景用和 AiLocalSync 相同的連線（直接編入 `tools/AiLocalSync` 的原始檔，`SyncHost.cs` 是共用的建立程式）開放使用者選的資料夾。見下面「桌面版與代理模式」 |
+| `wwwroot/agent.js` | 代理模式：給模型的檔案工具（`list_files`、`read_file`、`search_text`、`edit_file`、`write_file`、`run_checks`）與檢查；純函式在 `chat-core.js`（`resolveToolPath`、`applyEdit`、`textToolCall`、`trimToolResults`…，有單元測試） |
 | `docs/ROADMAP.md` | 接下來的功能規劃與順序（階段 0～5、專案開發模式）、伺服器硬體與模型分工 |
 
 ## 開發慣例
@@ -99,6 +101,15 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 - 引導流程的測試方式：`AILOCALSYNC_GUIDED=1` 讓導向的輸入也走引導流程，`AILOCALSYNC_INSTALL_DIR`、`AILOCALSYNC_DESKTOP_DIR`、`AILOCALSYNC_CONFIG` 把安裝位置、捷徑與設定檔改到暫存資料夾（不設的話會動到真正的桌面）。2026-12-29 實測：PATH 裡沒有 dotnet 也能執行；輸入提早結束時要報錯結束（原本會無窮迴圈重問，紀錄檔幾秒內長到 2 GB）。真的用滑鼠按兩下、SmartScreen 的畫面沒辦法自動測。
 - 限制：只看頁面剛載入後的狀態（不會點按鈕）；頁面用 `fetch` 讀本地檔案、模組互相 import、圖片等資源不支援；腳本有無窮迴圈可能讓整個分頁卡住。建置、執行程式、連到開發伺服器的檢查要靠 AiLocalSync 的檢查功能（見 `docs/SYNC.md`）。
 
+**桌面版與代理模式**（2026-12-30，起因：使用者試了 AiLocalSync 的命令列視窗，覺得「拖資料夾進去」做不到、步驟太多，而且還要回網頁勾檔案；要求「桌面的版本包含網站全功能並且可以直接操作檔案跟讀取，不用使用者自己選」）
+
+- 桌面版 `AiLocalDesktop.exe`：「連接我的電腦」頁的主要下載（和 AiLocalSync 一樣由網頁把伺服器位址與 Key 接在執行檔後面）。按兩下 → 套用設定（Key 存 DPAPI，設定檔 `%APPDATA%\AiLocalDesktop\config.json`，和 AiLocalSync 分開、各有裝置代號）→ 把不含 Key 的副本裝到 `%LOCALAPPDATA%\AiLocal\AiLocal.exe` 並建立桌面捷徑「AiLocal」→ 開視窗。視窗先開 `desktop.html`（把 Key 寫進網頁設定）再進對話頁；非伺服器的網址交給預設瀏覽器。
+- 頁面和程式用 `window.chrome.webview.postMessage` 溝通（`desktop.js`；`MainForm.cs` 只回應伺服器來源的最上層頁面，因為 hello 的回覆裡有 Key）：`hello`、`pickFolder`（系統的資料夾選擇視窗 + 權限詢問：只讀寫，或讀寫加建置測試）、`removeFolder`。選好後程式重新連線（資料夾清單在連線時送出），連上才回覆。
+- 對話頁在桌面版裡：按鈕變成「📁 專案資料夾」，不出現勾選檔案的視窗；上次的資料夾（`localStorage` 的 `ailocal.desktop.folder`）啟動時自動接回；有同名加 `-agent` 的模型就自動改用（讀檔需要大上下文）。
+- 代理模式（`state.agent.on`；桌面版一律開啟，瀏覽器選 AiLocalSync 的資料夾時預設開啟、可用「🧠 AI 自己讀寫」關掉改回勾選檔案）：`sendMessage` 的 `agentRun` 把工具交給模型，一次回答最多 `MAX_AGENT_ROUNDS`（30）輪；模型改過檔案卻沒呼叫 `run_checks` 就結束時自動檢查，沒過把錯誤送回去再修，最多 `MAX_AGENT_FIXES`（3）次。工具結果只留在這一次回答裡，放不下時最早的結果換成一行說明（`trimToolResults`）；回答存檔時只留最後的文字，下一輪用 `agentNote` 告訴模型上一輪讀過、改過哪些檔案。
+- 檔案內容是 AI 讀的時候才經過閘道送給模型，伺服器不存；使用者問「是不是上傳到伺服器」時照這樣說明。
+- 2026-12-30 在測試閘道實測（真的 qwen3.5:9b-agent、桌面程式用 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=…` 讓 DevTools protocol 連進視窗操作）：靜態網頁改錯（讀 2 檔、改 1 處、檢查通過，20 秒）、C# 專案加功能（改 2 檔、`dotnet-build` 通過，11 秒）、重開後自動接回資料夾、模擬下載後第一次啟動（PATH 沒有 dotnet 也能跑）。測試用的環境變數：`AILOCALDESKTOP_CONFIG`、`AILOCALDESKTOP_PICK`（不跳選擇視窗，直接用這個路徑）、`AILOCALDESKTOP_PICK_RUN=1`、`AILOCALSYNC_INSTALL_DIR`、`AILOCALSYNC_DESKTOP_DIR`。真的資料夾選擇視窗、權限詢問視窗、SmartScreen、沒有 WebView2 Runtime 的電腦沒辦法自動測。
+
 **運作狀態**（2026-12-29，起因：兩個使用者同時用不同模型，顯示卡放不下，兩邊都跑不動而看不出原因）
 
 - 每個頁面導覽列右邊的指示（`common.js` 的 `setupActivity`，每 5 秒問一次 `/gateway/activity`，分頁在背景時不問）：GPU 使用率、記憶體、幾個人使用中；綠＝閒置、黃＝有人在用、紅＝不同模型同時運作或模型沒有整個放進顯示卡。按一下展開面板：顯示卡、正在使用（你／其他使用者、模型、秒數）、已載入的模型。
@@ -140,6 +151,7 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 dotnet build src/LocalAiGateway -c Release
 dotnet build samples/csharp -c Release
 dotnet build tools/AiLocalSync -c Release
+dotnet build tools/AiLocalDesktop -c Release
 dotnet run --project tests/AiLocalSync.Tests -c Release
 node tests/stats-core.test.mjs
 node tests/stats-api.test.mjs
