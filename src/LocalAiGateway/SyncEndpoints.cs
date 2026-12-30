@@ -52,6 +52,10 @@ public static partial class SyncEndpoints
                 ["op"] = "list", ["root"] = root, ["path"] = path ?? "", ["recursive"] = recursive ?? false, ["max"] = max
             }));
 
+        // 旅遊剪輯「從資料夾匯入」的預覽：列出資料夾裡的照片與影片（需要 0.4.0 以上的工具）
+        group.MapGet("/devices/{id}/media", (string id, string? root, string? path, HttpContext ctx, SyncHub hub, GatewayOptions options) =>
+            Forward(ctx, hub, options, id, new JsonObject { ["op"] = "mediaList", ["root"] = root, ["path"] = path ?? "" }));
+
         group.MapGet("/devices/{id}/file", (string id, string? root, string? path, HttpContext ctx, SyncHub hub, GatewayOptions options) =>
             Forward(ctx, hub, options, id, new JsonObject { ["op"] = "read", ["root"] = root, ["path"] = path ?? "" }));
 
@@ -342,7 +346,7 @@ public sealed class SyncDevice
             await SendAsync(request, ct);
             return await tcs.Task.WaitAsync(timeout, ct);
         }
-        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException && request["op"]?.ToString() == "check")
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException && request["op"]?.ToString() is "check" or "mediaUpload")
         {
             // 網頁中止了請求（或等太久）：通知工具把還在跑的檢查停掉，不要讓指令在使用者電腦上白跑
             try

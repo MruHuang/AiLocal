@@ -14,6 +14,7 @@ public static class TravelEndpoints
     public sealed record AnalyzeRequest(string? Model, bool Force);
     public sealed record PlanRequest(string? Model);
     public sealed record RenderRequest(bool Preview);
+    public sealed record ImportRequest(string? Device, string? Root, string? Path, string? Model, bool? Analyze);
 
     public static void MapTravelEndpoints(this WebApplication app)
     {
@@ -192,6 +193,46 @@ public static class TravelEndpoints
             var preview = req?.Preview == true;
             if (!jobs.TryStart(p, "render", job => svc.RenderAsync(p, preview, job))) return Busy();
             return Results.Ok(ProjectJson(p, store, jobs, tokens));
+        });
+
+        // 從使用者電腦開放的資料夾匯入：伺服器一個一個請那台電腦上傳，邊收邊看畫面（背景工作）
+        g.MapPost("/projects/{id}/import", (string id, ImportRequest? req, HttpContext ctx, TravelStore store, TravelService svc, TravelJobs jobs,
+            TravelImports imports, SyncHub hub, GatewayOptions options, MediaTokens tokens) =>
+        {
+            if (store.Get(id) is not { } p) return NotFound();
+            if (!svc.TryCheckFfmpeg(out var error)) return Fail(error);
+            if (SyncCaller.From(ctx, options) is not { } caller) return Fail("需要 API Key 才能使用資料夾連線", 401);
+            var deviceId = (req?.Device ?? "").Trim();
+            var root = (req?.Root ?? "").Trim();
+            if (deviceId.Length == 0 || root.Length == 0) return Fail("請先選擇電腦與資料夾");
+            if (hub.Find(caller, deviceId) is not { } device) return Fail("找不到這台電腦，可能已經離線", 404);
+            if (!device.Features.Contains("media")) return Fail("那台電腦上的程式版本太舊，請到「🖥 桌面版／連接我的電腦」重新下載");
+            string model;
+            lock (p)
+            {
+                model = req?.Analyze == false ? "" : Cut(string.IsNullOrWhiteSpace(req?.Model) ? p.Settings.VisionModel : req.Model.Trim(), 200);
+                if (model.Length > 0) p.Settings.VisionModel = model;
+            }
+            var path = Cut((req?.Path ?? "").Trim(), 1000);
+            if (!jobs.TryStart(p, "import", job => svc.ImportAsync(p, () => hub.Find(caller, deviceId), root, path, model, imports, job))) return Busy();
+            return Results.Ok(ProjectJson(p, store, jobs, tokens));
+        });
+
+        // 匯入工作要的檔案：使用者電腦上的程式用一次性權杖上傳（一般的上傳在工作進行中會被擋下）
+        g.MapPut("/import/{token}", async (string token, HttpContext ctx, TravelStore store, TravelService svc, TravelImports imports) =>
+        {
+            if (imports.Take(token) is not { } entry || store.Get(entry.ProjectId) is not { } p) return Fail("匯入權杖無效或已經用過", 404);
+            var check = PrepareUpload(ctx, svc, out var name);
+            if (check is not null) return check;
+            try
+            {
+                entry.Clip = await svc.SaveClipAsync(p, name, ctx.Request.Body, ctx.RequestAborted);
+                return Results.Ok(new { id = entry.Clip.Id });
+            }
+            catch (TravelException ex)
+            {
+                return Fail(ex.Message);
+            }
         });
 
         g.MapPost("/projects/{id}/cancel", (string id, TravelJobs jobs) => Results.Ok(new { canceled = jobs.Cancel(id) }));

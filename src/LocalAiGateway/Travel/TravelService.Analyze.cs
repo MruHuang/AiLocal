@@ -47,31 +47,39 @@ public sealed partial class TravelService
             var clip = todo[i];
             job.Update((double)i / todo.Count, $"分析素材 {i + 1}/{todo.Count}：{clip.OriginalName}");
 
-            var frames = await ExtractAnalysisFramesAsync(dir, clip, job.Token);
-            if (frames.Count == 0)
-            {
-                job.Log($"{clip.OriginalName}：擷取畫面失敗，略過");
-                continue;
-            }
-            string? summary = null;
-            try
-            {
-                summary = await DescribeAsync(dir, model, clip, frames, job);
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)
-            {
-                if (ex.Message.Contains(OllamaApi.MissingModelHint)) throw new TravelException(ex.Message);
-                failed++;
-                job.Log($"{clip.OriginalName}：AI 分析失敗（{ex.Message}），先給預設分數");
-            }
-            lock (p)
-            {
-                clip.Frames = frames;
-                clip.Summary = summary;
-            }
-            store.Save(p);
+            if (!await AnalyzeClipAsync(p, dir, model, clip, job)) failed++;
         }
         job.Update(1, failed == 0 ? $"共 {todo.Count} 段素材" : $"其中 {failed} 段 AI 看不出結果（可再按一次「AI 看畫面」重試）");
+    }
+
+    /// <summary>看一段素材並存檔。AI 看不出結果時回傳 false（畫面照樣留著、給預設分數）；模型沒安裝時丟 TravelException。</summary>
+    private async Task<bool> AnalyzeClipAsync(TravelProject p, string dir, string model, TravelClip clip, JobContext job)
+    {
+        var frames = await ExtractAnalysisFramesAsync(dir, clip, job.Token);
+        if (frames.Count == 0)
+        {
+            job.Log($"{clip.OriginalName}：擷取畫面失敗，略過");
+            return true;
+        }
+        string? summary = null;
+        var ok = true;
+        try
+        {
+            summary = await DescribeAsync(dir, model, clip, frames, job);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)
+        {
+            if (ex.Message.Contains(OllamaApi.MissingModelHint)) throw new TravelException(ex.Message);
+            ok = false;
+            job.Log($"{clip.OriginalName}：AI 分析失敗（{ex.Message}），先給預設分數");
+        }
+        lock (p)
+        {
+            clip.Frames = frames;
+            clip.Summary = summary;
+        }
+        store.Save(p);
+        return ok;
     }
 
     private async Task<List<TravelFrame>> ExtractAnalysisFramesAsync(string dir, TravelClip clip, CancellationToken ct)

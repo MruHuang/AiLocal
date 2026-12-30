@@ -143,4 +143,4 @@ public sealed class TravelOutput
 }
 
 /// <summary>可以直接顯示給使用者的錯誤。</summary>
-public sealed class TravelException(string message) : Exception(message);
+public class TravelException(string message) : Exception(message);

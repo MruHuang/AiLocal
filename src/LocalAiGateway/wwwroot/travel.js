@@ -2,9 +2,10 @@ import {
   loadSettings, apiUrl, apiHeaders, fetchJson, httpError, loadCatalog, loadModelInfo, hasCap, isChatModel,
   pickModel, modelLabel, copyText, formatBytes, formatSeconds, markNav
 } from './common.js';
+import { isDesktop, desktopCall } from './desktop.js';
 
 var API = '/gateway/travel';
-var JOB_NAMES = { analyze: 'AI 看畫面', plan: '產生剪輯腳本', render: '輸出影片' };
+var JOB_NAMES = { analyze: 'AI 看畫面', plan: '產生剪輯腳本', render: '輸出影片', 'import': '從資料夾匯入' };
 var STATUS_NAMES = { queued: '排隊中', running: '處理中', done: '完成', error: '失敗', canceled: '已取消' };
 var TRANSITION_SECONDS = { crossfade: 0.5, fadeblack: 0.35, none: 0 };
 var AUDIO_EXT = /\.(mp3|m4a|aac|wav|flac|ogg|opus)$/i;
@@ -367,6 +368,7 @@ function updateButtons() {
   els.btnSavePlan.disabled = b || !state.dirty;
   els.btnAddSeg.disabled = b || !hasClips;
   els.fileClips.disabled = b;
+  els.btnImport.disabled = b || !ff;
   els.fileMusic.disabled = b;
   els.btnRemoveMusic.disabled = b;
   els.dropzone.classList.toggle('disabled', b);
@@ -582,6 +584,67 @@ function renderOutputs() {
   });
 }
 
+// ---------- 從資料夾匯入 ----------
+// 不用一個一個上傳：指定使用者電腦上的資料夾（桌面版或 AiLocalSync 開放的），伺服器在背景一個一個讀進來、邊收邊看畫面。
+
+var importFolders = [];
+
+/** 瀏覽器：列出連線中的電腦開放的資料夾（要 0.4.0 以上的工具）。桌面版不用列，按鈕直接跳選擇視窗。 */
+function loadImportFolders() {
+  if (isDesktop()) {
+    els.btnImport.textContent = '📁 選擇資料夾並匯入…';
+    els.importNote.textContent = '資料夾裡的照片與影片會在背景一個一個讀進來並分析，不用等它完成。';
+    return Promise.resolve();
+  }
+  return fetchJson(state.settings, '/gateway/sync/devices').then(function (data) {
+    importFolders = [];
+    ((data && data.devices) || []).forEach(function (d) {
+      if ((d.features || []).indexOf('media') < 0) return;
+      (d.folders || []).forEach(function (f) { importFolders.push({ deviceId: d.id, deviceName: d.name || d.id, root: f.name }); });
+    });
+  }, function () { importFolders = []; }).then(function () {
+    els.selImport.textContent = '';
+    importFolders.forEach(function (f, i) { els.selImport.appendChild(new Option(f.root + '（' + f.deviceName + '）', String(i))); });
+    els.selImport.hidden = !importFolders.length;
+    els.btnImport.textContent = importFolders.length ? '📁 匯入這個資料夾' : '🔄 重新整理';
+    els.importNote.textContent = importFolders.length
+      ? '照片與影片會在背景一個一個讀進來並分析。'
+      : '沒有連線中的電腦。在放素材的電腦開啟 AiLocal 桌面版（側欄「🖥 桌面版／連接我的電腦」下載），在旅遊剪輯頁選資料夾即可。';
+  });
+}
+
+function importFolder() {
+  if (busy()) return;
+  var pick;
+  if (isDesktop()) {
+    pick = desktopCall('pickFolder', { readOnly: true }).then(function (r) {
+      return r.cancelled ? null : { deviceId: r.deviceId, root: r.folder.name };
+    });
+  } else if (!importFolders.length) {
+    loadImportFolders();
+    return;
+  } else {
+    pick = Promise.resolve(importFolders[Number(els.selImport.value) || 0]);
+  }
+  pick.then(function (target) {
+    if (!target) return;
+    var base = '/gateway/sync/devices/' + encodeURIComponent(target.deviceId);
+    return fetchJson(state.settings, base + '/media?root=' + encodeURIComponent(target.root) + '&path=').then(function (list) {
+      var entries = list.entries || [];
+      if (!entries.length) throw new Error('這個資料夾裡沒有照片或影片。');
+      var total = entries.reduce(function (sum, e) { return sum + (e.size || 0); }, 0);
+      var vision = els.selVision.value;
+      var ok = confirm('找到 ' + entries.length + ' 個照片與影片（共 ' + formatBytes(total) + '）' + (list.truncated ? '，超過上限的部分下次再匯入' : '') + '。\n\n' +
+        '伺服器會在背景一個一個讀進來' + (vision ? '，每收到一個就讓 AI 先看畫面' : '') + '；已經匯入過的會略過。\n' +
+        '過程中那台電腦要保持開機連線，可以關掉這個頁面，隨時能按「取消」。\n\n開始匯入？');
+      if (!ok) return;
+      return saveSettingsNow().then(function () {
+        return startJob('/import', { device: target.deviceId, root: target.root, path: '', model: vision, analyze: !!vision });
+      });
+    });
+  }).catch(showError);
+}
+
 // ---------- 工作與輪詢 ----------
 
 function startJob(path, body) {
@@ -779,6 +842,8 @@ function bind() {
   });
   els.settingsForm.addEventListener('submit', function (e) { e.preventDefault(); });
 
+  els.btnImport.addEventListener('click', importFolder);
+
   els.btnAnalyze.addEventListener('click', function () {
     var model = els.selVision.value;
     if (!model) { alert('請先在「影片設定」選擇看畫面的模型（需支援圖片，例如 qwen3.5:9b）'); return; }
@@ -829,12 +894,13 @@ function render(preview) {
 function init() {
   markNav();
   ['projectList', 'btnNewProject', 'btnNewProject2', 'envStatus', 'emptyState', 'editor', 'txtTitle', 'btnDeleteProject',
-    'clipSummary', 'dropzone', 'fileClips', 'uploads', 'clipGrid', 'musicInfo', 'fileMusic', 'btnRemoveMusic',
+    'clipSummary', 'dropzone', 'fileClips', 'importRow', 'selImport', 'btnImport', 'importNote', 'uploads', 'clipGrid', 'musicInfo', 'fileMusic', 'btnRemoveMusic',
     'settingsForm', 'settingsNote', 'selVision', 'selText', 'btnAnalyze', 'btnPlan', 'btnPreview', 'btnRender', 'btnCancel',
     'jobPanel', 'jobProgress', 'jobMessage', 'jobLog', 'planInfo', 'planEmpty', 'planTitle', 'segBody', 'selAddClip',
     'btnAddSeg', 'planDirty', 'btnSavePlan', 'planDesc', 'planTags', 'btnCopyDesc', 'outEmpty', 'outputs'
   ].forEach(function (id) { els[id] = byId(id); });
   bind();
+  loadImportFolders();
 
   Promise.all([loadEnv(), loadModels(), loadProjects().catch(function () { /* 已在狀態列顯示 */ })]).then(function () {
     var m = /^#p=([\w-]+)$/.exec(location.hash);

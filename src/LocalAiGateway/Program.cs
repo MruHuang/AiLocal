@@ -61,6 +61,7 @@ builder.Services.AddSingleton<MediaTokens>();
 builder.Services.AddSingleton<TravelStore>();
 builder.Services.AddSingleton<FfmpegTools>();
 builder.Services.AddSingleton<TravelJobs>();
+builder.Services.AddSingleton<TravelImports>();
 builder.Services.AddSingleton<TravelService>();
 
 var app = builder.Build();

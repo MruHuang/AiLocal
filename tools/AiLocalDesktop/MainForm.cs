@@ -152,7 +152,7 @@ internal sealed class MainForm : Form
             {
                 "hello" => Hello(),
                 "ready" => await ReadyAsync(),
-                "pickFolder" => await PickFolderAsync(),
+                "pickFolder" => await PickFolderAsync(message["readOnly"]?.GetValueKind() == JsonValueKind.True),
                 "removeFolder" => RemoveFolder(message["name"]?.ToString() ?? ""),
                 var op => throw new ArgumentException("不支援的操作：" + op)
             };
@@ -201,7 +201,8 @@ internal sealed class MainForm : Form
     };
 
     /// <summary>用系統的資料夾選擇視窗選一個資料夾，問清楚權限後開放，等連線好了才回覆。使用者取消時回 cancelled。</summary>
-    private async Task<JsonObject> PickFolderAsync()
+    /// <remarks>readOnly：旅遊剪輯匯入照片與影片用的，只需要讀，所以不問權限、開放成唯讀（0.2.0 起）。</remarks>
+    private async Task<JsonObject> PickFolderAsync(bool readOnly = false)
     {
         // AILOCALDESKTOP_PICK、AILOCALDESKTOP_PICK_RUN 是給自動測試用的（不跳視窗）
         var test = Environment.GetEnvironmentVariable("AILOCALDESKTOP_PICK");
@@ -210,7 +211,7 @@ internal sealed class MainForm : Form
         {
             using var dialog = new FolderBrowserDialog
             {
-                Description = "選擇要讓 AI 讀寫的專案資料夾",
+                Description = readOnly ? "選擇放照片與影片的資料夾（只會讀取，不會修改）" : "選擇要讓 AI 讀寫的專案資料夾",
                 UseDescriptionForTitle = true,
                 ShowNewFolderButton = true,
                 InitialDirectory = _config.Folders.LastOrDefault()?.Path ?? ""
@@ -222,7 +223,14 @@ internal sealed class MainForm : Form
         if (!Directory.Exists(path)) throw new ArgumentException("找不到資料夾：" + path);
 
         var folder = _config.Folders.FirstOrDefault(f => f.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
-        if (folder is null || !folder.Writable)
+        if (readOnly && folder is null)
+        {
+            folder = new FolderConfig { Name = Guided.SuggestName(path, _config.Folders.Select(f => f.Name)), Path = path, Writable = false, AllowRun = false };
+            _config.Folders.Add(folder);
+            _config.Save();
+            StartAgent();
+        }
+        else if (!readOnly && (folder is null || !folder.Writable))
         {
             var allowRun = test is { Length: > 0 } ? Environment.GetEnvironmentVariable("AILOCALDESKTOP_PICK_RUN") == "1" : AskPermission(path);
             if (allowRun is null) return new JsonObject { ["cancelled"] = true };
@@ -245,7 +253,7 @@ internal sealed class MainForm : Form
         if (await Task.WhenAny(connected, Task.Delay(TimeSpan.FromSeconds(25))) != connected)
             throw new TimeoutException("連不上伺服器，請確認網路後再試一次。" + (_lastLog.Length > 0 ? "（" + _lastLog + "）" : ""));
         await connected; // 連線被拒絕時丟出原因
-        return new JsonObject { ["folder"] = FolderJson(folder), ["deviceId"] = _config.DeviceId, ["deviceName"] = _config.DeviceName };
+        return new JsonObject { ["folder"] = FolderJson(folder!), ["deviceId"] = _config.DeviceId, ["deviceName"] = _config.DeviceName };
     }
 
     /// <summary>問使用者要給多少權限。回傳是否允許執行建置與測試；取消時是 null。</summary>

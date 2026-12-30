@@ -571,6 +571,51 @@ finally
         try { Directory.Delete(checkTemp, true); } catch { await Task.Delay(300); }
 }
 
+// ---------- 旅遊剪輯：從資料夾匯入（MediaService） ----------
+Console.WriteLine("照片與影片的列出與上傳");
+{
+    var mediaRoot = Path.Combine(Path.GetTempPath(), "ailocalsync-media-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(Path.Combine(mediaRoot, "day1"));
+    Directory.CreateDirectory(Path.Combine(mediaRoot, ".git"));
+    File.WriteAllBytes(Path.Combine(mediaRoot, "b.MP4"), new byte[300]);
+    File.WriteAllBytes(Path.Combine(mediaRoot, "a.jpg"), new byte[100]);
+    File.WriteAllBytes(Path.Combine(mediaRoot, "day1", "c.heic"), new byte[50]);
+    File.WriteAllBytes(Path.Combine(mediaRoot, "empty.mov"), []);
+    File.WriteAllText(Path.Combine(mediaRoot, "notes.txt"), "x");
+    File.WriteAllBytes(Path.Combine(mediaRoot, ".git", "x.jpg"), new byte[10]);
+    try
+    {
+        var capture = new CaptureHandler();
+        var media = new MediaService([new SyncRoot("trip", mediaRoot, false)], new PathGuard(), "http://server.test:8686/", "k-123", _ => { }, capture);
+        var listed = media.List("trip", "", null);
+        var names = listed["entries"]!.AsArray().Select(e => e!["path"]!.ToString()).ToArray();
+        Check("只列照片與影片，含子資料夾，略過空檔與排除的資料夾：" + string.Join(",", names), names.SequenceEqual(new[] { "a.jpg", "b.MP4", "day1/c.heic" }));
+        Check("列出大小", listed["entries"]![1]!["size"]!.GetValue<long>() == 300);
+        Check("只讀的資料夾也能列", listed["root"]!.ToString() == "trip");
+        Rejects("找不到的資料夾", "not_found", () => media.List("nope", "", null));
+        Rejects("路徑跳出資料夾", "forbidden", () => media.List("trip", "../", null));
+
+        JsonObject Ask(string json) => media.DispatchAsync(JsonDocument.Parse(json).RootElement, CancellationToken.None).GetAwaiter().GetResult();
+        const string target = "/gateway/travel/import/0123456789abcdef0123456789abcdef";
+        var up = Ask("{\"id\":\"1\",\"op\":\"mediaUpload\",\"root\":\"trip\",\"path\":\"b.MP4\",\"target\":\"" + target + "\"}");
+        Check("上傳成功", up["ok"]!.GetValue<bool>() && up["result"]!["size"]!.GetValue<long>() == 300);
+        Check("送到設定的伺服器與匯入網址：" + capture.Url, capture.Url == "http://server.test:8686" + target + "?name=b.MP4");
+        Check("帶 Key、內容完整", capture.Auth == "Bearer k-123" && capture.Bytes == 300 && capture.Method == "PUT");
+        string CodeOfAsk(string json) => Ask(json)["code"]?.ToString() ?? "ok";
+        Check("目的地不是匯入網址", CodeOfAsk("{\"op\":\"mediaUpload\",\"root\":\"trip\",\"path\":\"b.MP4\",\"target\":\"/gateway/web/fetch\"}") == "bad_request");
+        Check("目的地是別台主機", CodeOfAsk("{\"op\":\"mediaUpload\",\"root\":\"trip\",\"path\":\"b.MP4\",\"target\":\"http://evil.test/gateway/travel/import/0123456789abcdef\"}") == "bad_request");
+        Check("不是照片或影片", CodeOfAsk("{\"op\":\"mediaUpload\",\"root\":\"trip\",\"path\":\"notes.txt\",\"target\":\"" + target + "\"}") == "unsupported");
+        Check("排除的資料夾", CodeOfAsk("{\"op\":\"mediaUpload\",\"root\":\"trip\",\"path\":\".git/x.jpg\",\"target\":\"" + target + "\"}") == "forbidden");
+        Check("跳出資料夾", CodeOfAsk("{\"op\":\"mediaUpload\",\"root\":\"trip\",\"path\":\"../x.jpg\",\"target\":\"" + target + "\"}") == "forbidden");
+        Check("檔案不存在", CodeOfAsk("{\"op\":\"mediaUpload\",\"root\":\"trip\",\"path\":\"zz.jpg\",\"target\":\"" + target + "\"}") == "not_found");
+        capture.Status = 400;
+        var bad = Ask("{\"op\":\"mediaUpload\",\"root\":\"trip\",\"path\":\"a.jpg\",\"target\":\"" + target + "\"}");
+        Check("伺服器拒絕時回報它的訊息", bad["code"]!.ToString() == "upload_failed" && bad["error"]!.ToString() == "無法讀取");
+        Check("只處理自己的操作", MediaService.Handles("mediaList") && MediaService.Handles("mediaUpload") && !MediaService.Handles("read"));
+    }
+    finally { try { Directory.Delete(mediaRoot, true); } catch (IOException) { } }
+}
+
 Console.WriteLine();
 foreach (var note in skippedNotes) Console.WriteLine("略過：" + note);
 Console.WriteLine($"通過 {passed}，失敗 {failures.Count}");
@@ -694,4 +739,24 @@ sealed class MiniHttpServer : IDisposable
     }
 
     public void Dispose() => Stop();
+}
+
+/// <summary>記下 MediaService 送出的請求，不真的連線。</summary>
+sealed class CaptureHandler : HttpMessageHandler
+{
+    public string Url = "", Auth = "", Method = "";
+    public long Bytes;
+    public int Status = 200;
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        Url = request.RequestUri!.ToString();
+        Method = request.Method.Method;
+        Auth = request.Headers.Authorization?.ToString() ?? "";
+        Bytes = (await request.Content!.ReadAsByteArrayAsync(ct)).LongLength;
+        return new HttpResponseMessage((System.Net.HttpStatusCode)Status)
+        {
+            Content = new StringContent(Status == 200 ? "{\"id\":\"c001\"}" : "{\"error\":\"無法讀取\"}")
+        };
+    }
 }

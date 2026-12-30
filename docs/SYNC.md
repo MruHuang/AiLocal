@@ -116,6 +116,10 @@ AiLocalSync remove docs     # 取消開放
 - `features` 有 `"check"` 才支援檢查（0.2.0 起）；舊版工具是空陣列，對它呼叫檢查會得到 400。`folders[].allowRun` 是使用者有沒有允許在那個資料夾執行指令（工具啟動當下的設定）。
 - 裝置離線就不在清單裡。沒有推播，網頁要更新清單就重新呼叫。
 
+### GET …/media?root=&path=
+
+旅遊剪輯「從資料夾匯入」用：列出資料夾（含子資料夾）裡的照片與影片，回 `{ root, path, entries: [{ path, name, size, modified }], truncated }`，最多 2000 個。需要 `features` 有 `"media"`（AiLocalSync 0.4.0、桌面版 0.2.0 起）。檔案本身不經過這個連線：閘道的匯入工作對工具送 `mediaUpload`（`root`、`path`、`target`），工具自己把檔案用 HTTP PUT 串流到設定檔裡那台伺服器的 `target`；`target` 只接受 `/gateway/travel/import/<一次性權杖>`，其他一律拒絕，而且只送照片與影片。
+
 ### GET …/list
 
 參數：`root`（必填）、`path`（預設資料夾本身）、`recursive=true`（往下列出所有層）、`max`（最多幾項，上限是裝置的 `maxListEntries`）。

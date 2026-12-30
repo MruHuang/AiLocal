@@ -53,6 +53,12 @@
             <input type="file" id="fileClips" multiple accept="video/*,image/*,.mts,.m2ts,.heic,.heif" hidden>
             <p class="muted">支援 MP4、MOV、MTS、JPG、PNG、HEIC 等；手機直式影片、HDR 影片都可以。一次可選多個檔案。</p>
           </div>
+          <div class="music-row" id="importRow">
+            <strong>從我的電腦的資料夾匯入</strong>
+            <select id="selImport" aria-label="要匯入的資料夾" hidden></select>
+            <button type="button" class="btn" id="btnImport">📁 匯入資料夾…</button>
+            <span class="muted" id="importNote"></span>
+          </div>
           <ul class="uploads" id="uploads" aria-live="polite"></ul>
           <ul class="clip-grid" id="clipGrid"></ul>
           <div class="music-row">
