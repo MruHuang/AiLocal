@@ -504,8 +504,9 @@ export function alignToFolder(files, knownPaths) {
  */
 export function activityAdvice(data, model) {
   data = data || {};
-  var queued = (data.active || []).filter(function (a) { return a.state === 'queued'; });
-  var active = (data.active || []).filter(function (a) { return a.kind !== 'embed' && a.state !== 'queued'; });
+  // 背景工作（旅遊剪輯）會自動讓出，不算有人在用
+  var queued = (data.active || []).filter(function (a) { return a.state === 'queued' && !a.background; });
+  var active = (data.active || []).filter(function (a) { return a.kind !== 'embed' && a.state !== 'queued' && !a.background; });
   function names(list) {
     var seen = [];
     list.forEach(function (a) { if (a.model && seen.indexOf(a.model) < 0) seen.push(a.model); });

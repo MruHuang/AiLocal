@@ -135,10 +135,14 @@ public sealed class OllamaApi(IHttpClientFactory factory, ActivityTracker activi
     /// 非串流對話。format 可傳 JSON Schema 取得結構化輸出；預設關閉思考模式以加快速度。
     /// </summary>
     public async Task<string> ChatAsync(string model, IReadOnlyList<object> messages, JsonNode? format,
-        double temperature, int numCtx, TimeSpan timeout, CancellationToken ct)
+        double temperature, int numCtx, TimeSpan timeout, CancellationToken ct, bool background = false, Action<bool>? onWait = null)
     {
         var client = factory.CreateClient("ollama");
-        using var busy = activity.Begin("server", model, "chat"); // 旅遊剪輯、統計報告：伺服器自己發出的請求
+        // 伺服器自己發出的請求。背景工作（旅遊剪輯）讓給所有使用者；其他（統計報告，呼叫的人在等）只在有人用獨佔的大模型時排隊。
+        // 逾時從真的開始算，等待的時間不算。
+        using var busy = background
+            ? await activity.BeginBackgroundAsync(model, "chat", ct, onWait)
+            : await activity.BeginQueuedAsync("server", model, "chat", ct, voluntary: false);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(timeout);
 

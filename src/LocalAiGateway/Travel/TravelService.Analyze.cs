@@ -127,7 +127,7 @@ public sealed partial class TravelService
             [
                 new { role = "system", content = AnalystSystemPrompt },
                 new { role = "user", content = prompt, images }
-            ], FramesSchema, 0.2, 16384, TimeSpan.FromMinutes(6), job.Token);
+            ], FramesSchema, 0.2, 16384, TimeSpan.FromMinutes(6), job.Token, background: true, onWait: w => job.Update(-1, w ? "暫停中：其他使用者正在使用 AI，等空檔再繼續（已完成的部分已經存好）" : "繼續處理…"));
             var json = OllamaApi.ParseJsonLoose(content) ?? throw new InvalidOperationException("模型沒有回傳 JSON");
             ApplyFrameResults(frames, json["frames"] as JsonArray);
             return Clean(Text(json["summary"]), 60);
@@ -150,7 +150,7 @@ public sealed partial class TravelService
             [
                 new { role = "system", content = AnalystSystemPrompt },
                 new { role = "user", content = single, images = new[] { images[i] } }
-            ], SingleFrameSchema, 0.2, 16384, TimeSpan.FromMinutes(4), job.Token); // 與其他請求相同的 num_ctx，避免模型重新載入
+            ], SingleFrameSchema, 0.2, 16384, TimeSpan.FromMinutes(4), job.Token, background: true, onWait: w => job.Update(-1, w ? "暫停中：其他使用者正在使用 AI，等空檔再繼續（已完成的部分已經存好）" : "繼續處理…")); // 與其他請求相同的 num_ctx，避免模型重新載入
             if (OllamaApi.ParseJsonLoose(content) is JsonObject o) ApplyFrame(frames[i], o);
         }
         var best = frames.Where(f => f.Desc is not null).OrderByDescending(f => f.Score).FirstOrDefault();

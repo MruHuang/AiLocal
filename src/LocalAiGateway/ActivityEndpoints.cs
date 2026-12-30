@@ -15,7 +15,7 @@ namespace LocalAiGateway;
 public sealed partial class ActivityTracker
 {
     /// <summary>Queued：使用者選了「禮讓排隊」，正在等別人的模型用完，還沒有送給 Ollama。</summary>
-    public sealed record Entry(long Id, string Owner, string Model, string Kind, DateTime StartedUtc, bool Queued = false);
+    public sealed record Entry(long Id, string Owner, string Model, string Kind, DateTime StartedUtc, bool Queued = false, bool Background = false);
 
     /// <summary>請求帶這個標頭（值是 1 或 wait）表示願意排隊。</summary>
     public const string QueueHeader = "X-AiLocal-Queue";
@@ -25,6 +25,10 @@ public sealed partial class ActivityTracker
     private readonly ConcurrentDictionary<long, Entry> _active = new();
     private readonly object _gate = new();
     private long _next;
+    private long _lastInteractiveTicks; // 最後一次有使用者的對話請求結束的時間
+
+    /// <summary>使用者的請求結束後，背景工作再等這麼久才接著做：使用者通常馬上會問下一句（代理模式一輪接一輪）。</summary>
+    public static readonly TimeSpan BackgroundIdleGrace = TimeSpan.FromSeconds(15);
 
     public IDisposable Begin(string owner, string model, string kind)
     {
@@ -73,11 +77,51 @@ public sealed partial class ActivityTracker
         }
     }
 
+    /// <summary>
+    /// 背景工作（旅遊剪輯的看畫面與排腳本）：最花時間但不急著要結果，所以讓給使用者——有任何使用者的對話請求
+    /// 在進行或排隊、或剛結束不到 <see cref="BackgroundIdleGrace"/> 時先等著，都沒人用了才開始。
+    /// 一次請求（看一段素材）開始後不會被打斷，下一段開始前會再讓一次。沒有等待上限，工作本身可以取消。
+    /// onWait 在開始等待與結束等待時各呼叫一次。（2026-12-30 使用者要求）
+    /// </summary>
+    public async Task<IDisposable> BeginBackgroundAsync(string model, string kind, CancellationToken ct, Action<bool>? onWait = null, int pollMs = 500, TimeSpan? idleGrace = null)
+    {
+        var id = Interlocked.Increment(ref _next);
+        var entry = new Entry(id, "server", model, kind, DateTime.UtcNow, Queued: true, Background: true);
+        _active[id] = entry;
+        var scope = new Scope(this, id);
+        var grace = idleGrace ?? BackgroundIdleGrace;
+        var waiting = false;
+        try
+        {
+            while (true)
+            {
+                lock (_gate)
+                {
+                    var busy = _active.Values.Any(e => !e.Background && e.Kind == "chat") ||
+                        DateTime.UtcNow.Ticks - Interlocked.Read(ref _lastInteractiveTicks) < grace.Ticks;
+                    if (!busy)
+                    {
+                        _active[id] = entry with { Queued = false, StartedUtc = DateTime.UtcNow };
+                        if (waiting) onWait?.Invoke(false);
+                        return scope;
+                    }
+                }
+                if (!waiting) { waiting = true; onWait?.Invoke(true); }
+                await Task.Delay(pollMs, ct);
+            }
+        }
+        catch
+        {
+            scope.Dispose();
+            throw;
+        }
+    }
+
     /// <summary>判斷模型是不是獨佔的大模型；預設看模型目錄，測試時可以換掉。</summary>
     public Func<string, bool> IsExclusive { get; set; } = OllamaApi.CatalogExclusive;
 
     private bool MustWait(Entry me, bool voluntary) => _active.Values.Any(e =>
-        e.Id != me.Id && e.Owner != me.Owner && e.Kind == "chat" && e.Model.Length > 0 &&
+        e.Id != me.Id && e.Owner != me.Owner && e.Kind == "chat" && e.Model.Length > 0 && !e.Background && // 背景工作會讓人，不用等它
         !e.Model.Equals(me.Model, StringComparison.OrdinalIgnoreCase) && (!e.Queued || e.Id < me.Id) &&
         (voluntary || IsExclusive(e.Model)));
 
@@ -85,7 +129,11 @@ public sealed partial class ActivityTracker
 
     private sealed class Scope(ActivityTracker owner, long id) : IDisposable
     {
-        public void Dispose() => owner._active.TryRemove(id, out _);
+        public void Dispose()
+        {
+            if (owner._active.TryRemove(id, out var e) && !e.Background && e.Kind == "chat" && !e.Queued)
+                Interlocked.Exchange(ref owner._lastInteractiveTicks, DateTime.UtcNow.Ticks);
+        }
     }
 
     /// <summary>同一把 Key 在同一個位址算同一個人（兩台電腦共用一把 Key 時仍然分得出來）。</summary>
@@ -240,6 +288,7 @@ public static class ActivityEndpoints
                 kind = e.Kind,
                 mine = e.Owner == me,
                 state = e.Queued ? "queued" : "running",
+                background = e.Background,
                 seconds = (int)Math.Max(0, (now - e.StartedUtc).TotalSeconds)
             }).ToArray();
 

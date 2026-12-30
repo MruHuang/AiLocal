@@ -340,6 +340,7 @@ eq(syncCheckSummary([{ name: 'dotnet-build', passed: true, durationMs: 2300 }, {
   eq(core.pickContext(16384, 65536, 500000), 65536, '不超過上限');
   eq(core.pickContext(16384, 65536, 100), 16384, '夠用就不變');
   eq(core.pickContext(16384, 40000, 39000), 40000, '最後一級是上限');
+  eq(core.activityAdvice({ active: [{ model: 'qwen3.5:9b', kind: 'chat', mine: false, state: 'running', background: true }] }, 'gemma4:12b-it-qat').text, '', '背景工作不算有人在用');
   eq(core.compactCut([100, 100, 100, 100], 1000), 0, '用量不到八成不濃縮');
   eq(core.compactCut([900, 900], 1000), 0, '訊息太少不濃縮');
   eq(core.compactCut([300, 300, 300, 100, 100, 100], 1000), 3, '保留最近約三成五');

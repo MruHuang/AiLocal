@@ -438,7 +438,7 @@ function line(parent, className, text) {
 function renderActivity(data) {
   var btn = activity.button;
   var advice = activityAdvice(data);
-  var busy = (data.active || []).filter(function (a) { return a.kind !== 'embed' && a.state !== 'queued'; });
+  var busy = (data.active || []).filter(function (a) { return a.kind !== 'embed' && a.state !== 'queued' && !a.background; });
   var level = data.paused ? 'paused' : advice.level;
   btn.hidden = false;
   btn.className = 'btn small nav-activity ' + level;
@@ -486,7 +486,7 @@ function renderActivityPanel(data, advice) {
   if (!active.length) line(panel, 'note', '目前沒有人在使用。');
   active.forEach(function (a) {
     line(panel, a.mine ? 'activity-row mine' : 'activity-row',
-      (a.mine ? '你' : '其他使用者') + '：' + (a.model || '（未知模型）') + '　' + (KIND_LABELS[a.kind] || a.kind) + '　' +
+      (a.background ? '背景工作（旅遊剪輯，有人使用時會自動讓出）' : a.mine ? '你' : '其他使用者') + '：' + (a.model || '（未知模型）') + '　' + (KIND_LABELS[a.kind] || a.kind) + '　' +
       (a.state === 'queued' ? '排隊中，已等 ' : '') + a.seconds + ' 秒');
   });
 

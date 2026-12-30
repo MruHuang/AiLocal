@@ -198,7 +198,8 @@ public sealed partial class TravelService
         [
             new { role = "system", content = "你是專業的旅遊 Vlog 剪輯師，擅長挑選畫面、安排節奏，並撰寫簡短有溫度的繁體中文字幕。只輸出 JSON。" },
             new { role = "user", content = prompt }
-        ], PlanSchema, 0.5, 16384, TimeSpan.FromMinutes(8), job.Token);
+        ], PlanSchema, 0.5, 16384, TimeSpan.FromMinutes(8), job.Token,
+            background: true, onWait: w => job.Update(-1, w ? "暫停中：其他使用者正在使用 AI，等空檔再繼續" : "繼續處理…"));
 
         var json = OllamaApi.ParseJsonLoose(content) ?? throw new InvalidOperationException("模型沒有回傳 JSON");
         var byId = cands.ToDictionary(c => c.Id, StringComparer.OrdinalIgnoreCase);

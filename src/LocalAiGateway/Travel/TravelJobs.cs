@@ -12,7 +12,7 @@ public sealed class JobContext(TravelProject project, CancellationToken token)
         lock (project)
         {
             if (project.Job is null) return;
-            project.Job.Progress = Math.Round(Math.Clamp(progress, 0, 1), 3);
+            if (progress >= 0) project.Job.Progress = Math.Round(Math.Clamp(progress, 0, 1), 3); // 負數：只換訊息，進度不動
             project.Job.Message = message;
         }
     }
