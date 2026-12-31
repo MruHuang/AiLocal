@@ -1097,7 +1097,7 @@ function lookupWeb(tables, question, model, signal) {
       }).then(function (b) {
         var item = { query: q, results: b.results || [], page: null };
         items.push(item);
-        var first = item.results.filter(function (r) { return !/^https:\/\/news\.google\.com\//.test(r.url); })[0]; // 備援的新聞連結讀不到內文
+        var first = item.results[0];
         if (!first) return null;
         els.aiNote.textContent = '🌐 閱讀 ' + first.title.slice(0, 40) + '…';
         return call('/gateway/web/fetch', { url: first.url, maxChars: 3000 }).then(function (page) { item.page = page; });

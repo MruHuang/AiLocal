@@ -15,7 +15,7 @@ public record WebSearchOutcome(List<WebSearchResult> Results, string Engine, boo
 //   2. 兩次查詢之間至少隔 3 秒（所有使用者共用，因為對方看到的是同一個 IP）。
 //   3. 被擋之後先停用（第一次 5 分鐘，還是被擋就加倍，最多 30 分鐘），這段時間完全不去碰它。
 //   4. 被擋或連不上時改用備援：Bing 新聞的 RSS（有摘要，連結是原文、讀得到）、維基百科的搜尋 API、
-//      Google 新聞的 RSS（只有標題、來源、日期，連結是轉址頁、讀不到內文；Bing 新聞不夠時補上）。
+//      Google 新聞的 RSS（只有標題、來源、日期；Bing 新聞不夠時補上。連結是轉址頁，讀取時由 ResolveGoogleNewsAsync 換成原文網址）。
 //      這三個是公開給程式讀的，不會擋；但只有新聞與百科，查不到一般網頁（技術文件、官方網站），所以回應帶 note 告訴模型這是備援。
 // 試過不能用的：Bing（不帶 cookie 或用真的瀏覽器查，中文關鍵字都常回不相關的結果，例如「ollama 最新版本」回精油討論）、
 // Brave（429）、Mojeek（403）、Startpage（要先算驗證）、Yahoo（500）、Google（要 JavaScript）。
@@ -30,7 +30,7 @@ public partial class WebTools
     private const int CacheMax = 300;
     private const int ResultsKept = 10;
     private const string FallbackNote = "主要的搜尋引擎暫時限制了這台伺服器的查詢，以下是備援來源（新聞搜尋、維基百科）的結果，只涵蓋新聞報導與百科條目，查不到一般網頁。" +
-        "需要細節時用 web_fetch 讀取新聞原文或維基百科；網址是 news.google.com 的讀不到內文，只能參考標題、來源與日期。資料不夠時請直接告訴使用者哪些沒查到，不要自己補。";
+        "摘要通常不夠：先用 web_fetch 讀取最相關的 1～2 則新聞原文（news.google.com 的連結也可以讀，會自動轉到原文）或維基百科，再回答。讀完還是不夠時直接告訴使用者哪些沒查到，不要自己補。";
 
     private readonly ConcurrentDictionary<string, (DateTime Until, WebSearchOutcome Outcome)> _searchCache = new();
     private readonly SemaphoreSlim _mainGate = new(1, 1);
@@ -140,12 +140,16 @@ public partial class WebTools
         var wiki = Safe(WikipediaSearchAsync(query, ct));
         await Task.WhenAll(bing, news, wiki);
         ct.ThrowIfCancellationRequested();
-        // 新聞：讀得到原文的 Bing 新聞在前，不夠再用 Google 新聞的標題補（同一則報導不重複）
+        // 新聞：有摘要的 Bing 新聞在前，再來是 Google 新聞（同一則報導不重複）；兩邊加起來還是太少，才拿掉後面的關鍵字多查幾則
         var n = bing.Result.ToList();
         foreach (var g in news.Result)
             if (!n.Any(x => SameHeadline(x.Title, g.Title))) n.Add(g);
-        // 前四筆新聞（通常是使用者要的最新消息），接著兩筆維基百科（要排在呼叫的人會拿到的範圍裡），其餘的新聞排後面
-        var w = wiki.Result.Take(2).ToList();
+        if (n.Count < 4)
+            foreach (var m in await Safe(BingNewsShorterAsync(query, ct)))
+                if (!n.Any(x => x.Url == m.Url || SameHeadline(x.Title, m.Title))) n.Add(m);
+        // 前四筆新聞（通常是使用者要的最新消息），接著最多兩筆維基百科（要排在呼叫的人會拿到的範圍裡），其餘的新聞排後面。
+        // 百科是全文搜尋，關鍵字一多就會找到不相干的條目，所以只留看起來和關鍵字有關的
+        var w = wiki.Result.Where(r => WikiRelated(r, query)).Take(2).ToList();
         return [.. n.Take(4), .. w, .. n.Skip(4).Take(ResultsKept - 4 - w.Count)];
 
         static async Task<List<WebSearchResult>> Safe(Task<List<WebSearchResult>> task)
@@ -160,6 +164,78 @@ public partial class WebTools
         var ka = Key(a);
         return ka.Length >= 6 && ka == Key(b);
     }
+
+    /// <summary>關鍵字太多時新聞搜尋常常只回一兩則：從後面拿掉關鍵字再查，最多查兩次。</summary>
+    private async Task<List<WebSearchResult>> BingNewsShorterAsync(string query, CancellationToken ct)
+    {
+        var results = new List<WebSearchResult>();
+        var words = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+        for (var round = 0; round < 2 && results.Count < 3 && words.Count > 2; round++)
+        {
+            words.RemoveAt(words.Count - 1);
+            if (words.Count > 3) words.RemoveAt(words.Count - 1);
+            foreach (var m in await BingNewsSearchAsync(string.Join(' ', words), ct))
+                if (!results.Any(r => r.Url == m.Url)) results.Add(m);
+        }
+        return results;
+    }
+
+    /// <summary>條目名稱和某個關鍵字互相包含，或摘要裡有第一個關鍵字，才算和這次查詢有關。</summary>
+    private static bool WikiRelated(WebSearchResult r, string query)
+    {
+        var title = r.Title.Replace(" - 維基百科", "");
+        var core = title.Split('(', '（')[0].Trim();
+        var words = WikiQuery(query).Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(w => w.Length >= 2).ToArray();
+        if (words.Length == 0 || core.Length == 0) return false;
+        return words.Any(w => core.Contains(w, StringComparison.OrdinalIgnoreCase) || w.Contains(core, StringComparison.OrdinalIgnoreCase))
+            || r.Snippet.Contains(words[0], StringComparison.OrdinalIgnoreCase);
+    }
+
+    private readonly ConcurrentDictionary<string, Uri> _newsLinks = new();
+
+    /// <summary>
+    /// Google 新聞 RSS 的連結（news.google.com/rss/articles/編號）換成原文網址。做的事和那個轉址頁自己的腳本一樣：
+    /// 從頁面讀出簽章與時間，向它的 batchexecute 問這則新聞的網址。不是公開文件裡的介面，格式改了會回 null。
+    /// </summary>
+    private async Task<Uri?> ResolveGoogleNewsAsync(Uri link, CancellationToken ct)
+    {
+        var m = NewsArticleIdRegex().Match(link.AbsolutePath);
+        if (!m.Success) return null;
+        var id = m.Groups[1].Value;
+        if (_newsLinks.TryGetValue(id, out var known)) return known;
+
+        var client = factory.CreateClient("web");
+        var html = await client.GetStringAsync("https://news.google.com/rss/articles/" + id, ct);
+        var sg = Regex.Match(html, "data-n-a-sg=\"([A-Za-z0-9_\\-]+)\"");
+        var ts = Regex.Match(html, "data-n-a-ts=\"(\\d+)\"");
+        if (!sg.Success || !ts.Success) return null;
+
+        var inner = "[\"garturlreq\",[[\"X\",\"X\",[\"X\",\"X\"],null,null,1,1,\"US:en\",null,1,null,null,null,null,null,0,1],\"X\",\"X\",1,[1,1,1],1,1,null,0,0,null,0],\"" +
+            id + "\"," + ts.Groups[1].Value + ",\"" + sg.Groups[1].Value + "\"]";
+        var request = JsonSerializer.Serialize(new object[] { new object[] { new object?[] { "Fbv4je", inner, null, "generic" } } });
+        using var form = new FormUrlEncodedContent(new Dictionary<string, string> { ["f.req"] = request });
+        using var res = await client.PostAsync("https://news.google.com/_/DotsSplashUi/data/batchexecute", form, ct);
+        res.EnsureSuccessStatusCode();
+        var body = await res.Content.ReadAsStringAsync(ct);
+        var start = body.IndexOf('[');
+        if (start < 0) return null;
+        using var doc = JsonDocument.Parse(body[start..]);
+        foreach (var row in doc.RootElement.EnumerateArray())
+        {
+            if (row.ValueKind != JsonValueKind.Array || row.GetArrayLength() < 3 || row[2].ValueKind != JsonValueKind.String) continue;
+            using var payload = JsonDocument.Parse(row[2].GetString()!);
+            var p = payload.RootElement;
+            if (p.ValueKind != JsonValueKind.Array || p.GetArrayLength() < 2 || p[0].GetString() != "garturlres") continue;
+            if (!Uri.TryCreate(p[1].GetString(), UriKind.Absolute, out var real) || (real.Scheme != "http" && real.Scheme != "https")) return null;
+            if (real.Host.EndsWith("google.com", StringComparison.OrdinalIgnoreCase)) return null;
+            if (_newsLinks.Count > 500) _newsLinks.Clear();
+            return _newsLinks[id] = real;
+        }
+        return null;
+    }
+
+    [GeneratedRegex("/articles/([A-Za-z0-9_\\-]+)")]
+    private static partial Regex NewsArticleIdRegex();
 
     private async Task<List<WebSearchResult>> BingNewsSearchAsync(string query, CancellationToken ct)
     {
@@ -212,7 +288,7 @@ public partial class WebTools
                 ? d.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "";
             if (source.Length > 0 && title.EndsWith(" - " + source)) title = title[..^(source.Length + 3)];
             var meta = string.Join("，", new[] { source.Length > 0 ? "來源：" + source : "", date.Length > 0 ? "發布：" + date : "" }.Where(s => s.Length > 0));
-            results.Add(new(title, link, "只有新聞標題，這個連結讀不到內文（" + meta + "）"));
+            results.Add(new(title, link, "新聞標題，內文要用 web_fetch 讀取（" + meta + "）"));
         }
         return results;
     }

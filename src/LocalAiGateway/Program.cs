@@ -328,9 +328,14 @@ public partial class WebTools(IHttpClientFactory factory)
 
     public async Task<object> FetchAsync(Uri uri, int maxChars, CancellationToken ct)
     {
-        // Google 新聞的轉址頁要 JavaScript 才會跳到原文，抓回來只有一堆程式碼
+        // Google 新聞的連結是轉址頁，要 JavaScript 才會跳到原文：先問出原文網址再讀
         if (uri.Host.Equals("news.google.com", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("這是 Google 新聞的轉址連結，讀不到內文；請用新聞標題再搜尋一次，或直接讀取那家媒體的網站");
+        {
+            Uri? real = null;
+            try { real = await ResolveGoogleNewsAsync(uri, ct); }
+            catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or OperationCanceledException or IOException or System.Text.Json.JsonException) { }
+            uri = real ?? throw new InvalidOperationException("這是 Google 新聞的轉址連結，這次沒辦法換成原文網址；請用新聞標題再搜尋一次，或直接讀取那家媒體的網站");
+        }
         var client = factory.CreateClient("web");
         using var res = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
         res.EnsureSuccessStatusCode();

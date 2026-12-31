@@ -109,7 +109,9 @@ function formatWebResults(results) {
   if (!results.length) return '沒有找到結果，請換個關鍵字。';
   return (results.note ? '【注意】' + results.note + '需要更完整的資料時，可以請使用者按搜尋步驟旁的「自己用 Google 查」，把找到的網址貼回來，你再用 web_fetch 讀取。\n' : '') + results.map(function (r, i) {
     return (i + 1) + '. ' + r.title + '\n   ' + r.url + '\n   ' + r.snippet;
-  }).join('\n');
+  }).join('\n') + (results.pages || []).map(function (p) {
+    return '\n\n【已經替你讀取的網頁內容】\n' + formatWebPage(p).slice(0, 5000);
+  }).join('');
 }
 
 function formatWebPage(page) {
@@ -970,7 +972,9 @@ function sendMessage(state, els, refresh) {
     return fetchJson(state.settings, path, { method: 'POST', body: payload, signal: controller.signal });
   }
 
-  function doSearch(query) {
+  // autoRead：用到備援來源時（只有新聞標題與很短的摘要），順便把前兩則的內文讀回來附在結果後面。
+  // 實測 qwen3.5:9b 拿到只有標題的結果時常常不去讀原文，直接憑標題或記憶回答。
+  function doSearch(query, autoRead) {
     var step = { type: 'search', query: query };
     reply.steps.push(step);
     schedulePaint();
@@ -978,7 +982,11 @@ function sendMessage(state, els, refresh) {
       step.count = b.results.length;
       if (b.note) { step.backup = b.engine || '備援'; b.results.note = b.note; }
       schedulePaint();
-      return b.results;
+      if (!autoRead || !b.note || !b.results.length) return b.results;
+      return Promise.all(b.results.slice(0, 2).map(function (r) { return doFetch(r.url); })).then(function (pages) {
+        b.results.pages = pages.filter(Boolean);
+        return b.results;
+      });
     }).catch(function (e) {
       if (e.name === 'AbortError') throw e;
       step.error = e.message;
@@ -1017,7 +1025,7 @@ function sendMessage(state, els, refresh) {
           try { args = JSON.parse(args); } catch (e) { args = {}; }
         }
         var job;
-        if (name === 'web_search' && args.query) job = doSearch(String(args.query)).then(formatWebResults);
+        if (name === 'web_search' && args.query) job = doSearch(String(args.query), true).then(formatWebResults);
         else if (name === 'web_fetch' && args.url) job = doFetch(String(args.url)).then(formatWebPage);
         else if (session) job = session.call(name, args);
         else job = Promise.resolve('未知的工具或缺少參數：' + name);
@@ -1045,7 +1053,7 @@ function sendMessage(state, els, refresh) {
     reply.content = '';
     payloadMessages[0].content = systemPrompt(state.settings) + '\n\n' + webPrompt().split('。')[0] + '。';
     return doSearch(text.slice(0, 200) || chat.title).then(function (results) {
-      var top = (results || []).filter(function (r) { return !/^https:\/\/news\.google\.com\//.test(r.url); }).slice(0, 2); // 備援的新聞連結讀不到內文
+      var top = (results || []).slice(0, 2);
       return Promise.all(top.map(function (r) { return doFetch(r.url); })).then(function (pages) {
         var ctx = '以下是伺服器替你上網查到的資料，請根據這些資料回答，並列出參考來源網址：\n\n【搜尋結果】\n' +
           formatWebResults(results) + '\n\n' +
