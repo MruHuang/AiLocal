@@ -105,9 +105,9 @@ function textToolCalls(content) {
 }
 
 function formatWebResults(results) {
-  if (!results) return '搜尋失敗：' + (formatWebResults.lastError || '搜尋引擎沒有回應') + '。不要馬上換關鍵字重試（短時間內重複查詢會被限制更久）；先用已經查到的資料回答，並告訴使用者哪一部分沒有查到。';
+  if (!results) return '搜尋失敗：' + (formatWebResults.lastError || '搜尋引擎沒有回應') + '。不要馬上換關鍵字重試（短時間內重複查詢會被限制更久）；先用已經查到的資料回答，並告訴使用者哪一部分沒有查到；也可以請使用者按搜尋步驟旁的「自己用 Google 查」，把找到的網址貼回來，你再用 web_fetch 讀取。';
   if (!results.length) return '沒有找到結果，請換個關鍵字。';
-  return (results.note ? '【注意】' + results.note + '\n' : '') + results.map(function (r, i) {
+  return (results.note ? '【注意】' + results.note + '需要更完整的資料時，可以請使用者按搜尋步驟旁的「自己用 Google 查」，把找到的網址貼回來，你再用 web_fetch 讀取。\n' : '') + results.map(function (r, i) {
     return (i + 1) + '. ' + r.title + '\n   ' + r.url + '\n   ' + r.snippet;
   }).join('\n');
 }
@@ -125,7 +125,9 @@ function renderWebSteps(steps, done) {
     if (s.type === 'tool') return '<li' + cls + '>' + escapeHtml(s.label) + (s.error ? '（' + escapeHtml(s.error) + '）' : '') + '</li>';
     if (s.type === 'search') {
       return '<li' + cls + '>🔍 搜尋：' + escapeHtml(s.query) +
-        (s.error ? '（' + escapeHtml(s.error) + '）' : s.count != null ? '（' + s.count + ' 筆' + (s.backup ? '，備援來源：' + escapeHtml(s.backup) : '') + '）' : '…') + '</li>';
+        (s.error ? '（' + escapeHtml(s.error) + '）' : s.count != null ? '（' + s.count + ' 筆' + (s.backup ? '，備援來源：' + escapeHtml(s.backup) : '') + '）' : '…') +
+        // 伺服器查不到完整結果時，讓使用者自己開 Google 查，再把網址貼回來給模型讀
+        (s.error || s.backup ? ' <a href="https://www.google.com/search?q=' + encodeURIComponent(s.query) + '" target="_blank" rel="noopener noreferrer">🔎 自己用 Google 查</a>' : '') + '</li>';
     }
     var safeUrl = /^https?:\/\//i.test(s.url) ? s.url : '#';
     return '<li' + cls + '>📄 讀取：<a href="' + escapeHtml(safeUrl).replace(/"/g, '&quot;') +
