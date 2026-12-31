@@ -4,7 +4,7 @@ import { syncRead, syncWrite, syncChecksInfo, syncRunChecks, syncAppInfo, syncSt
 import { findCheckPages, runPageCheck } from './folder.js';
 import {
   serverErrorNote, cleanToolPath, resolveToolPath, folderTree, sliceLines, applyEdit, grepLines, folderSkipReason,
-  checkProblems, unmetExpectations, planSyncChecks, syncCheckProblems, syncCheckSummary, stackAdvice
+  checkProblems, unmetExpectations, planSyncChecks, syncCheckProblems, syncCheckSummary, stackAdvice, compiledProjectNote
 } from './chat-core.js';
 
 function tool(name, description, properties, required) {
@@ -31,6 +31,7 @@ export function agentTools(canRun) {
 
 /** 加在系統提示後面的說明：資料夾名稱、檔案清單、工作方式。maxTree：清單最多列幾個檔案（上下文小的模型列少一點）。 */
 export function agentPrompt(folder, canRun, maxTree) {
+  var compiled = compiledProjectNote(folder.entries.map(function (e) { return e.path; }));
   return '你現在可以用工具直接操作使用者電腦上的專案資料夾「' + folder.sync.root + '」' +
     (folder.sync.localPath ? '（位置：' + folder.sync.localPath + '；使用者問檔案在哪裡時，用這個位置加上相對路徑回答）' : '') + '。工作方式：\n' +
     '1. 需要知道程式內容時，用 read_file 讀檔（不確定在哪裡就用 search_text 或 list_files），不要猜，也不要請使用者貼程式碼。\n' +
@@ -39,7 +40,7 @@ export function agentPrompt(folder, canRun, maxTree) {
     (canRun ? '4' : '3') + '. 全部完成後，用繁體中文簡短說明你改了哪些檔案、做了什麼；不用重貼整個檔案。\n' +
     '只是問問題（不需要改檔）時，讀完需要的檔案後直接回答。\n\n' +
     '同樣的工具、同樣的參數不要重複呼叫，結果不會變。\n\n' +
-    (canRun && folder.sync.allowRun && folder.sync.app ? stackAdvice(folder.sync.app) + '\n\n' : '') +
+    (compiled ? compiled + '\n\n' : canRun && folder.sync.allowRun && folder.sync.app ? stackAdvice(folder.sync.app) + '\n\n' : '') +
     '專案目前的檔案：\n' + folderTree(folder.entries, '', maxTree || 200);
 }
 

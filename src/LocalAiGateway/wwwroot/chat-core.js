@@ -1084,6 +1084,25 @@ export function serverErrorNote(stderr) {
     (t.length > 2500 ? '…' + t.slice(-2500) : t) + '\n```';
 }
 
+var COMPILED_PROJECT = /(^|\/)(pom\.xml|build\.gradle(\.kts)?|Cargo\.toml|go\.mod|CMakeLists\.txt)$|\.(sln|slnx|csproj|vbproj|fsproj|vcxproj)$/i;
+var COMPILED_NAMES = [[/\.(sln|slnx|csproj|cs)$/i, 'C#'], [/\.(vbproj|vb)$/i, 'VB.NET'], [/\.(fsproj|fs)$/i, 'F#'], [/(pom\.xml|build\.gradle(\.kts)?|\.java|\.kt)$/i, 'Java／Kotlin'],
+  [/(Cargo\.toml|\.rs)$/i, 'Rust'], [/(go\.mod|\.go)$/i, 'Go'], [/(CMakeLists\.txt|\.vcxproj|\.cpp|\.cc|\.c|\.h|\.hpp)$/i, 'C／C++']];
+
+/**
+ * 資料夾是需要編譯的專案（C#、Java、Go…）時給模型的說明：以閱讀、說明邏輯為主，使用者明講才改。不是就回空字串。
+ * 使用者的決定（2026-12-31）：要編譯的程式以查閱邏輯為主，不用編譯的（Node.js、Python、純網頁）才用在新開發的專案。
+ */
+export function compiledProjectNote(paths) {
+  var list = (paths || []).filter(function (p) { return !/(^|\/)(bin|obj|node_modules|target|build|dist)\//i.test(p); });
+  if (!list.some(function (p) { return COMPILED_PROJECT.test(p); })) return '';
+  var langs = COMPILED_NAMES.filter(function (x) { return list.some(function (p) { return x[0].test(p); }); }).map(function (x) { return x[1]; });
+  return '這個資料夾是需要編譯的既有專案（' + (langs.join('、') || '編譯式語言') + '）。在這裡你的主要工作是讀程式、說明邏輯：' +
+    '使用者問功能怎麼運作、資料怎麼流、哪裡可能有問題時，讀相關的檔案後用繁體中文講清楚（指出檔名與函式名稱）。\n' +
+    '- 使用者沒有明講要修改時，不要改檔案、不要重構，也不要建立新檔案；想到可以改進的地方就用文字建議。\n' +
+    '- 使用者明確要求修改或加功能時才動手：沿用專案原本的語言與寫法，只改需要的地方，改完照樣檢查。\n' +
+    '- 使用者想在這裡另外做一個新的網站或工具時，建議他另外開一個空資料夾，用不需要編譯的 Node.js 或 Python 來做。';
+}
+
 export function stackAdvice(app) {
   if (!app || !app.runtimes) return '';
   var r = app.runtimes;
@@ -1094,13 +1113,22 @@ export function stackAdvice(app) {
   if (has('dotnet')) have.push('.NET SDK ' + r.dotnet.version);
   var lines = ['需要伺服器、或要把資料存起來的專案（記帳、訂單、留言板、會員資料這類網站）照下面的方式做：'];
   if (have.length) {
-    lines.push('- 這台電腦已經有：' + have.join('、') + '。使用者指定了語言就照他的；沒指定時用已經有的環境（Node.js 優先，其次 Python、.NET）。');
-    if (!has('node') && app.canInstallNode) lines.push('- 使用者指定 Node.js 也可以：啟動時會自動下載免安裝版。');
+    lines.push('- 這台電腦已經有：' + have.join('、') + '。');
+    if (has('node') || has('python')) {
+      lines.push('- 新專案只用不需要編譯的語言：' + (has('node') ? 'Node.js 優先，其次 Python' : '這台有 Python 就用 Python') + '。');
+      if (!has('node') && app.canInstallNode) lines.push('- 使用者指定 Node.js 也可以：啟動時會自動下載免安裝版。');
+    } else if (app.canInstallNode) {
+      lines.push('- 新專案只用不需要編譯的語言：這台沒有 Node.js 與 Python，用 Node.js，啟動時會自動下載免安裝版，使用者不用安裝任何東西。');
+    } else {
+      lines.push('- 新專案只用不需要編譯的語言（Node.js 或 Python）：這台都沒有，先請使用者安裝其中一個（建議 Node.js）。');
+    }
   } else if (app.canInstallNode) {
-    lines.push('- 這台電腦還沒有 Node.js、Python 或 .NET。使用者沒指定語言時用 Node.js：啟動時會自動下載免安裝版，使用者不用安裝任何東西。使用者指定 Python 或 .NET 時照他的，並提醒他要先安裝。');
+    lines.push('- 這台電腦還沒有 Node.js 或 Python。新專案用 Node.js：啟動時會自動下載免安裝版，使用者不用安裝任何東西。使用者指定 Python 時照他的，並提醒他要先安裝。');
   } else {
-    lines.push('- 這台電腦還沒有 Node.js、Python 或 .NET：先請使用者安裝其中一個（建議 Node.js）。');
+    lines.push('- 這台電腦還沒有 Node.js 或 Python：先請使用者安裝其中一個（建議 Node.js）。');
   }
+  lines.push('- 不要用需要編譯的語言（C#／.NET、Java、Go、Rust、C++）開新專案，也不要用 TypeScript 這類要先轉譯的寫法；這些只用在閱讀與修改原本就是那種語言的既有專案。');
+  lines.push('- 使用者要求用這類要編譯的語言開新專案時（例如「用 C# 做一個網站」）：這一次先不要建立任何檔案，只回覆一段話——說明這裡的新專案建議用 Node.js 或 Python（不用編譯、不用另外安裝開發工具，寫完可以直接啟動），問他要改用哪一種還是堅持原本的；他回覆堅持之後才照他指定的語言做。');
   lines.push('- 使用者點名要用某個套件或框架（例如「用 express」「用 vite」）、或資料夾裡原本就有 package.json 時，一定照他的：把套件寫進 package.json 的 dependencies（加上 "scripts": { "start": "node server.js" }），不用自己安裝，啟動時會自動執行 npm install。只有需要在電腦上編譯的套件不要用（better-sqlite3、sqlite3、bcrypt），改用內建的 node:sqlite、node:crypto。用 express 時要先 app.use(express.json()) 才讀得到 req.body。');
   lines.push('- 使用者沒有點名時：不要用需要另外安裝的套件與資料庫伺服器（不要自己決定用 express、flask、MySQL、MongoDB 這些），只用語言內建的功能。不管哪一種都不要請使用者打任何指令。');
   lines.push('- 資料庫用 SQLite，資料檔 data.db 放在專案資料夾，啟動時用 CREATE TABLE IF NOT EXISTS 建好資料表。');
@@ -1113,7 +1141,6 @@ export function stackAdvice(app) {
       '使用者沒有點名套件時不要寫 package.json。');
   }
   lines.push('- Python：伺服器寫在 app.py，用內建的 http.server 與 sqlite3，不要用 pip 安裝的套件。');
-  lines.push('- .NET：ASP.NET Core minimal API，資料庫用 Microsoft.Data.Sqlite 套件。');
   lines.push('- 伺服器要聽環境變數 PORT 指定的連接埠（沒有設定時用 3000）。網頁（index.html、CSS、JS）放在 public 資料夾，由同一個伺服器提供；網頁用相對路徑呼叫 API，例如 fetch(\'/api/items\')。');
   lines.push('- 網頁上顯示使用者輸入的文字時用 textContent，不要直接接進 innerHTML。');
   lines.push('- 寫完呼叫 run_checks：它會啟動（改過程式時是重新啟動）伺服器並開啟網頁檢查，有錯誤訊息就照著修。');

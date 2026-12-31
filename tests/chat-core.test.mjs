@@ -360,7 +360,7 @@ eq(syncCheckSummary([{ name: 'dotnet-build', passed: true, durationMs: 2300 }, {
 
 // ---------- 需要伺服器與資料庫的專案：技術選擇的指引 ----------
 {
-  const { stackAdvice, versionAtLeast, serverErrorNote } = await import('../src/LocalAiGateway/wwwroot/chat-core.js');
+  const { stackAdvice, versionAtLeast, serverErrorNote, compiledProjectNote } = await import('../src/LocalAiGateway/wwwroot/chat-core.js');
   ok(serverErrorNote("TypeError: Cannot destructure property 'name' of 'req.body' as it is undefined.\n    at server.js:26:11").includes('req.body'), '伺服器錯誤：例外');
   ok(serverErrorNote('Traceback (most recent call last):\n  File "app.py", line 3').includes('app.py'), '伺服器錯誤：Python');
   ok(serverErrorNote('127.0.0.1 - - [30/Dec/2026 10:00:00] "GET /x HTTP/1.1" 404 -') === '' && serverErrorNote('') === '' && serverErrorNote(null) === '', '伺服器錯誤：一般的請求紀錄不算');
@@ -369,7 +369,15 @@ eq(syncCheckSummary([{ name: 'dotnet-build', passed: true, durationMs: 2300 }, {
   const none = stackAdvice({ canInstallNode: true, runtimes: { node: { available: false }, python: { available: false }, dotnet: { available: false } } });
   ok(none.indexOf('自動下載免安裝版') > 0 && none.indexOf('node:sqlite') > 0 && none.indexOf('PORT') > 0, '什麼都沒裝：用 Node.js，會自動下載');
   const py = stackAdvice({ canInstallNode: true, runtimes: { node: { available: false }, python: { available: true, version: '3.12.4' }, dotnet: { available: false } } });
-  ok(py.indexOf('已經有：Python 3.12.4') > 0 && py.indexOf('app.py') > 0 && py.indexOf('指定 Node.js 也可以') > 0, '只有 Python：列出版本，不限制語言');
+  ok(py.indexOf('已經有：Python 3.12.4') > 0 && py.indexOf('app.py') > 0 && py.indexOf('指定 Node.js 也可以') > 0, '只有 Python：列出版本，也可以用 Node.js');
+  ok(none.indexOf('不要用需要編譯的語言') > 0 && none.indexOf('ASP.NET') < 0, '新專案不用要編譯的語言');
+  const onlyNet = stackAdvice({ canInstallNode: true, runtimes: { node: { available: false }, python: { available: false }, dotnet: { available: true, version: '8.0.404' } } });
+  ok(onlyNet.indexOf('.NET SDK 8.0.404') > 0 && onlyNet.indexOf('用 Node.js，啟動時會自動下載') > 0, '只有 .NET：新專案還是用 Node.js');
+  ok(compiledProjectNote(['Calc/Calc.csproj', 'Calc/Program.cs']).indexOf('C#') > 0 && compiledProjectNote(['Calc/Calc.csproj']).indexOf('不要改檔案') > 0, '編譯式專案：以說明邏輯為主');
+  ok(compiledProjectNote(['pom.xml', 'src/main/java/App.java']).indexOf('Java') > 0 && compiledProjectNote(['go.mod', 'main.go']).indexOf('Go') > 0, '編譯式專案：Java、Go');
+  eq(compiledProjectNote(['server.js', 'package.json', 'public/index.html', 'app.py']), '', 'Node.js、Python、網頁不算編譯式專案');
+  eq(compiledProjectNote(['node_modules/x/binding.vcxproj', 'server.js']), '', '套件資料夾裡的專案檔不算');
+  eq(compiledProjectNote([]), '', '空資料夾');
   const old = stackAdvice({ canInstallNode: true, runtimes: { node: { available: true, version: '20.11.1' }, python: { available: false }, dotnet: { available: true, version: '8.0.404' } } });
   ok(old.indexOf('data.json') > 0 && old.indexOf('DatabaseSync') < 0 && old.indexOf('.NET SDK 8.0.404') > 0, '舊版 Node.js 沒有內建 SQLite：改用 JSON 檔');
   ok(stackAdvice({ canInstallNode: false, runtimes: {} }).indexOf('先請使用者安裝') > 0, '不能自動下載時請使用者安裝');
