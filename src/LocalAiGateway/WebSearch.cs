@@ -14,8 +14,9 @@ public record WebSearchOutcome(List<WebSearchResult> Results, string Engine, boo
 //   1. 同樣的關鍵字 15 分鐘內直接用上次的結果。
 //   2. 兩次查詢之間至少隔 3 秒（所有使用者共用，因為對方看到的是同一個 IP）。
 //   3. 被擋之後先停用（第一次 5 分鐘，還是被擋就加倍，最多 30 分鐘），這段時間完全不去碰它。
-//   4. 被擋或連不上時改用備援：Google 新聞的 RSS（只有標題、來源、日期，連結是轉址頁、讀不到內文）加上維基百科的搜尋 API。
-//      這兩個是公開給程式讀的，不會擋；結果比較窄，所以回應帶 note 告訴模型這是備援。
+//   4. 被擋或連不上時改用備援：Bing 新聞的 RSS（有摘要，連結是原文、讀得到）、維基百科的搜尋 API、
+//      Google 新聞的 RSS（只有標題、來源、日期，連結是轉址頁、讀不到內文；Bing 新聞不夠時補上）。
+//      這三個是公開給程式讀的，不會擋；但只有新聞與百科，查不到一般網頁（技術文件、官方網站），所以回應帶 note 告訴模型這是備援。
 // 試過不能用的：Bing（不帶 cookie 或用真的瀏覽器查，中文關鍵字都常回不相關的結果，例如「ollama 最新版本」回精油討論）、
 // Brave（429）、Mojeek（403）、Startpage（要先算驗證）、Yahoo（500）、Google（要 JavaScript）。
 public partial class WebTools
@@ -28,8 +29,8 @@ public partial class WebTools
     private static readonly TimeSpan MaxQueueWait = TimeSpan.FromSeconds(12);
     private const int CacheMax = 300;
     private const int ResultsKept = 10;
-    private const string FallbackNote = "主要的搜尋引擎暫時限制了這台伺服器的查詢，以下是備援來源（Google 新聞的標題、維基百科）的結果，範圍比較窄。" +
-        "Google 新聞的連結無法用 web_fetch 讀取內文，只能參考標題、來源與日期；維基百科的連結可以讀取。資料不夠時請直接告訴使用者，不要自己補。";
+    private const string FallbackNote = "主要的搜尋引擎暫時限制了這台伺服器的查詢，以下是備援來源（新聞搜尋、維基百科）的結果，只涵蓋新聞報導與百科條目，查不到一般網頁。" +
+        "需要細節時用 web_fetch 讀取新聞原文或維基百科；網址是 news.google.com 的讀不到內文，只能參考標題、來源與日期。資料不夠時請直接告訴使用者哪些沒查到，不要自己補。";
 
     private readonly ConcurrentDictionary<string, (DateTime Until, WebSearchOutcome Outcome)> _searchCache = new();
     private readonly SemaphoreSlim _mainGate = new(1, 1);
@@ -63,7 +64,7 @@ public partial class WebTools
         var limited = mainError is SearchLimitedException || _mainBlockedUntil > DateTime.UtcNow;
         var fallback = await FallbackSearchAsync(query, ct);
         if (fallback.Count > 0)
-            return Remember(key, new(fallback, "Google 新聞＋維基百科", false, limited ? FallbackNote : FallbackNote.Replace("暫時限制了這台伺服器的查詢", "這次沒有結果或連不上")), FallbackCacheTtl, max);
+            return Remember(key, new(fallback, "新聞搜尋＋維基百科", false, limited ? FallbackNote : FallbackNote.Replace("暫時限制了這台伺服器的查詢", "這次沒有結果或連不上")), FallbackCacheTtl, max);
         if (limited)
         {
             var wait = Math.Max(1, (int)Math.Ceiling((_mainBlockedUntil - DateTime.UtcNow).TotalMinutes));
@@ -134,19 +135,59 @@ public partial class WebTools
 
     private async Task<List<WebSearchResult>> FallbackSearchAsync(string query, CancellationToken ct)
     {
+        var bing = Safe(BingNewsSearchAsync(query, ct));
         var news = Safe(NewsSearchAsync(query, ct));
         var wiki = Safe(WikipediaSearchAsync(query, ct));
-        await Task.WhenAll(news, wiki);
+        await Task.WhenAll(bing, news, wiki);
         ct.ThrowIfCancellationRequested();
-        // 前四筆新聞（通常是使用者要的最新消息），接著兩筆維基百科（只有它讀得到內文，要排在呼叫的人會拿到的範圍裡），其餘的新聞排後面
+        // 新聞：讀得到原文的 Bing 新聞在前，不夠再用 Google 新聞的標題補（同一則報導不重複）
+        var n = bing.Result.ToList();
+        foreach (var g in news.Result)
+            if (!n.Any(x => SameHeadline(x.Title, g.Title))) n.Add(g);
+        // 前四筆新聞（通常是使用者要的最新消息），接著兩筆維基百科（要排在呼叫的人會拿到的範圍裡），其餘的新聞排後面
         var w = wiki.Result.Take(2).ToList();
-        var n = news.Result;
         return [.. n.Take(4), .. w, .. n.Skip(4).Take(ResultsKept - 4 - w.Count)];
 
         static async Task<List<WebSearchResult>> Safe(Task<List<WebSearchResult>> task)
         {
             try { return await task; } catch { return []; }
         }
+    }
+
+    private static bool SameHeadline(string a, string b)
+    {
+        static string Key(string s) => new string(s.Where(char.IsLetterOrDigit).Take(12).ToArray());
+        var ka = Key(a);
+        return ka.Length >= 6 && ka == Key(b);
+    }
+
+    private async Task<List<WebSearchResult>> BingNewsSearchAsync(string query, CancellationToken ct)
+    {
+        var client = factory.CreateClient("web");
+        var xml = await client.GetStringAsync("https://www.bing.com/news/search?q=" + Uri.EscapeDataString(query) + "&format=rss&mkt=zh-TW", ct);
+        return ParseBingNewsRss(xml);
+    }
+
+    public static List<WebSearchResult> ParseBingNewsRss(string xml)
+    {
+        var results = new List<WebSearchResult>();
+        foreach (Match item in RssItemRegex().Matches(xml))
+        {
+            if (results.Count >= ResultsKept) break;
+            var body = item.Groups[1].Value;
+            var title = CleanInline(WebUtility.HtmlDecode(RssTag(body, "title")));
+            // 連結是 bing.com/news/apiclick.aspx?…&url=<原文網址>
+            if (title.Length == 0 || !Uri.TryCreate(WebUtility.HtmlDecode(RssTag(body, "link")), UriKind.Absolute, out var click)) continue;
+            var target = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(click.Query).TryGetValue("url", out var v) ? v.ToString() : click.ToString();
+            if (!Uri.TryCreate(target, UriKind.Absolute, out var u) || (u.Scheme != "http" && u.Scheme != "https") || u.Host.EndsWith("bing.com")) continue;
+            var source = CleanInline(WebUtility.HtmlDecode(RssTag(body, "News:Source")));
+            var date = DateTimeOffset.TryParse(RssTag(body, "pubDate"), CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
+                ? d.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "";
+            var meta = string.Join("，", new[] { source.Length > 0 ? "來源：" + source : "", date.Length > 0 ? "發布：" + date : "" }.Where(s => s.Length > 0));
+            var text = CleanInline(WebUtility.HtmlDecode(RssTag(body, "description")));
+            results.Add(new(title, u.ToString(), text + (meta.Length > 0 ? "（新聞，" + meta + "）" : "")));
+        }
+        return results;
     }
 
     private async Task<List<WebSearchResult>> NewsSearchAsync(string query, CancellationToken ct)
@@ -171,14 +212,14 @@ public partial class WebTools
                 ? d.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "";
             if (source.Length > 0 && title.EndsWith(" - " + source)) title = title[..^(source.Length + 3)];
             var meta = string.Join("，", new[] { source.Length > 0 ? "來源：" + source : "", date.Length > 0 ? "發布：" + date : "" }.Where(s => s.Length > 0));
-            results.Add(new(title, link, "新聞標題（" + meta + "）"));
+            results.Add(new(title, link, "只有新聞標題，這個連結讀不到內文（" + meta + "）"));
         }
         return results;
     }
 
     private static string RssTag(string item, string tag)
     {
-        var m = Regex.Match(item, "<" + tag + "\\b[^>]*>(.*?)</" + tag + ">", RegexOptions.Singleline);
+        var m = Regex.Match(item, "<" + Regex.Escape(tag) + "\\b[^>]*>(.*?)</" + Regex.Escape(tag) + ">", RegexOptions.Singleline);
         return m.Success ? m.Groups[1].Value.Trim() : "";
     }
 
@@ -186,7 +227,7 @@ public partial class WebTools
     {
         var client = factory.CreateClient("web");
         using var req = new HttpRequestMessage(HttpMethod.Get,
-            "https://zh.wikipedia.org/w/api.php?action=query&list=search&format=json&utf8=1&srlimit=3&srsearch=" + Uri.EscapeDataString(query));
+            "https://zh.wikipedia.org/w/api.php?action=query&list=search&format=json&utf8=1&srlimit=3&srsearch=" + Uri.EscapeDataString(WikiQuery(query)));
         // 維基媒體要求程式用說得出自己是誰的 User-Agent，冒充瀏覽器的會回 429
         req.Headers.UserAgent.Clear();
         req.Headers.UserAgent.ParseAdd("AiLocalGateway/1.0 (self-hosted LLM gateway; web search fallback)");
@@ -205,6 +246,15 @@ public partial class WebTools
         return results;
     }
 
+    // 百科是用條目名稱找的：把「是什麼、怎麼算」這類問句的字拿掉，不然「標準差 是什麼」會找到別的條目
+    private static string WikiQuery(string query)
+    {
+        var q = SpacesRegex().Replace(QuestionWordsRegex().Replace(query, " "), " ").Trim();
+        return q.Length > 0 ? q : query;
+    }
+
+    [GeneratedRegex("是什麼意思|是什麼|什麼是|是甚麼|甚麼是|是啥|的意思|的定義|怎麼算|如何計算|怎麼用|介紹|簡介|[?？]")]
+    private static partial Regex QuestionWordsRegex();
     [GeneratedRegex("<item>(.*?)</item>", RegexOptions.Singleline)]
     private static partial Regex RssItemRegex();
 }
