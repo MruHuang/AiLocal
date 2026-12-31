@@ -77,6 +77,7 @@ Windows 一鍵安裝的本地 LLM 伺服器，給 .NET 與網頁前端開發使�
 
 - `POST /gateway/web/search`（抓 DuckDuckGo HTML 結果頁，不是正式 API，日後可能失效）、`POST /gateway/web/fetch`（下載網頁轉純文字，優先取 `<main>/<article>`）。
 - `web` HttpClient 的 ConnectCallback 會擋內部網路位址（SSRF 防護）。
+- **搜尋被限制時的處理**（`WebSearch.cs`，2026-12-31，使用者回報「搜尋 3 次就被限制」）：DuckDuckGo 對這台伺服器的位址很嚴，實測連續查兩三次就回 202 的驗證頁，被擋的期間再去查只會擋更久（每 20 秒試一次，5 分鐘後還擋著），`html` 與 `lite` 兩個網址一起擋。做法：同樣的關鍵字 15 分鐘內用快取；兩次查詢至少隔 3 秒（全部使用者共用一個閘門，排隊超過 12 秒就走備援）；被擋後停用 5 分鐘（連續被擋加倍，最多 30 分鐘），期間完全不碰它；被擋、連不上或沒有結果時改用備援——Google 新聞的 RSS（只有標題、來源、日期；連結是要 JavaScript 的轉址頁，`web/fetch` 對 `news.google.com` 直接回說明）加維基百科的搜尋 API（要用說得出自己是誰的 User-Agent，冒充瀏覽器會 429）。回應多了 `engine`、`cached`、`note`；有 `note` 時 `app.js` 把它放在工具結果最前面並在步驟上標「備援來源」，搜尋失敗的工具結果會叫模型不要馬上換關鍵字重試。自動讀網頁的地方（`webFallback`、統計頁）會跳過新聞連結。試過不能當備援的：Bing（中文關鍵字常回不相關的結果，用真的瀏覽器查也一樣）、Brave（429）、Mojeek（403）、Startpage（要先算驗證）、Yahoo（500）、Google（要 JavaScript）。備援只有新聞標題與百科，回答品質有限；要穩定只能用有金鑰的正式搜尋 API（還沒做，等使用者決定）。測試時注意：每啟動一次測試閘道，第一次搜尋就會碰 DuckDuckGo 一次。
 - `app.js` 用原生 `/api/chat` 的 `tools` 跑工具呼叫迴圈（最多 4 輪），工具結果以 `{role:'tool', tool_name, content}` 回給模型。
 - 四種後備：模型把工具呼叫寫成內文 JSON 時另外解析（`TEXT_TOOL_CALL`）；模型沒有 `tools` 能力、或 Ollama 回 400「does not support tools」時改走「先搜尋、讀前兩個網頁再回答」；模型沒查就回「無法上網」（`WEB_REFUSAL`）也改走這個流程；問題本身是會變動的事（最新版本、今天天氣、近期新聞，`WEB_FRESH`）而模型沒查就回答，同樣改走這個流程。
 - qwen3.5:9b 單獨測試會呼叫工具，但套上「.NET 專家」角色後，問 .NET／Node.js 最新版本甚至今天天氣都會直接編答案（2026-12-24 實測 7 題對 4 題；改提示詞後 5 題，所以才加 `WEB_FRESH`）。要調整時先直接對 Ollama `/api/chat` 送同一組 system prompt 與 `tools`，看有沒有回 `tool_calls`。

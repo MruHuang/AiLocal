@@ -105,9 +105,9 @@ function textToolCalls(content) {
 }
 
 function formatWebResults(results) {
-  if (!results) return '搜尋失敗。';
+  if (!results) return '搜尋失敗：' + (formatWebResults.lastError || '搜尋引擎沒有回應') + '。不要馬上換關鍵字重試（短時間內重複查詢會被限制更久）；先用已經查到的資料回答，並告訴使用者哪一部分沒有查到。';
   if (!results.length) return '沒有找到結果，請換個關鍵字。';
-  return results.map(function (r, i) {
+  return (results.note ? '【注意】' + results.note + '\n' : '') + results.map(function (r, i) {
     return (i + 1) + '. ' + r.title + '\n   ' + r.url + '\n   ' + r.snippet;
   }).join('\n');
 }
@@ -125,7 +125,7 @@ function renderWebSteps(steps, done) {
     if (s.type === 'tool') return '<li' + cls + '>' + escapeHtml(s.label) + (s.error ? '（' + escapeHtml(s.error) + '）' : '') + '</li>';
     if (s.type === 'search') {
       return '<li' + cls + '>🔍 搜尋：' + escapeHtml(s.query) +
-        (s.error ? '（' + escapeHtml(s.error) + '）' : s.count != null ? '（' + s.count + ' 筆）' : '…') + '</li>';
+        (s.error ? '（' + escapeHtml(s.error) + '）' : s.count != null ? '（' + s.count + ' 筆' + (s.backup ? '，備援來源：' + escapeHtml(s.backup) : '') + '）' : '…') + '</li>';
     }
     var safeUrl = /^https?:\/\//i.test(s.url) ? s.url : '#';
     return '<li' + cls + '>📄 讀取：<a href="' + escapeHtml(safeUrl).replace(/"/g, '&quot;') +
@@ -974,11 +974,13 @@ function sendMessage(state, els, refresh) {
     schedulePaint();
     return webCall('/gateway/web/search', { query: query, max: 6 }).then(function (b) {
       step.count = b.results.length;
+      if (b.note) { step.backup = b.engine || '備援'; b.results.note = b.note; }
       schedulePaint();
       return b.results;
     }).catch(function (e) {
       if (e.name === 'AbortError') throw e;
       step.error = e.message;
+      formatWebResults.lastError = e.message;
       schedulePaint();
       return null;
     });
@@ -1041,7 +1043,7 @@ function sendMessage(state, els, refresh) {
     reply.content = '';
     payloadMessages[0].content = systemPrompt(state.settings) + '\n\n' + webPrompt().split('。')[0] + '。';
     return doSearch(text.slice(0, 200) || chat.title).then(function (results) {
-      var top = (results || []).slice(0, 2);
+      var top = (results || []).filter(function (r) { return !/^https:\/\/news\.google\.com\//.test(r.url); }).slice(0, 2); // 備援的新聞連結讀不到內文
       return Promise.all(top.map(function (r) { return doFetch(r.url); })).then(function (pages) {
         var ctx = '以下是伺服器替你上網查到的資料，請根據這些資料回答，並列出參考來源網址：\n\n【搜尋結果】\n' +
           formatWebResults(results) + '\n\n' +

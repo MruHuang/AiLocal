@@ -195,7 +195,11 @@ app.MapPost("/gateway/power/{action}", async (string action, HttpContext ctx, Po
 app.MapPost("/gateway/web/search", async (WebSearchRequest req, WebTools web, CancellationToken ct) =>
 {
     if (string.IsNullOrWhiteSpace(req.Query)) return Results.BadRequest(new { error = "缺少搜尋關鍵字" });
-    try { return Results.Ok(new { results = await web.SearchAsync(req.Query, Math.Clamp(req.Max ?? 6, 1, 10), ct) }); }
+    try
+    {
+        var found = await web.SearchAsync(req.Query, Math.Clamp(req.Max ?? 6, 1, 10), ct);
+        return Results.Ok(new { results = found.Results, engine = found.Engine, cached = found.Cached, note = found.Note });
+    }
     catch (Exception ex) when (!ct.IsCancellationRequested) // 使用者中斷才往外丟；HttpClient 逾時也是 OperationCanceledException
     { return Results.Json(new { error = "搜尋失敗：" + WebTools.Describe(ex) }, statusCode: 502); }
 });
@@ -312,7 +316,7 @@ public enum AuthResult { Ok, Invalid, Locked }
 public record WebSearchRequest(string? Query, int? Max);
 public record WebFetchRequest(string? Url, int? MaxChars);
 
-// 伺服器端聯網：用 DuckDuckGo 的 HTML 搜尋頁取得結果（免帳號），讀取網頁後轉成純文字給模型
+// 伺服器端聯網：搜尋（WebSearch.cs，免帳號）、讀取網頁後轉成純文字給模型
 public partial class WebTools(IHttpClientFactory factory)
 {
     private const int MaxDownloadBytes = 3 * 1024 * 1024;
@@ -322,52 +326,11 @@ public partial class WebTools(IHttpClientFactory factory)
     public static string Describe(Exception ex) =>
         ex is OperationCanceledException ? "對方網站沒有在 20 秒內回應" : ex.Message;
 
-    public async Task<List<object>> SearchAsync(string query, int max, CancellationToken ct)
-    {
-        string html;
-        try { html = await SearchHtmlAsync(query, ct); }
-        catch (HttpRequestException) when (!ct.IsCancellationRequested)
-        {
-            await Task.Delay(800, ct); // 搜尋頁偶爾會斷線，重試一次
-            html = await SearchHtmlAsync(query, ct);
-        }
-        return ParseResults(html, max);
-    }
-
-    private async Task<string> SearchHtmlAsync(string query, CancellationToken ct)
-    {
-        var client = factory.CreateClient("web");
-        using var form = new FormUrlEncodedContent(new Dictionary<string, string> { ["q"] = query, ["kl"] = "tw-tzh" });
-        using var res = await client.PostAsync("https://html.duckduckgo.com/html/", form, ct);
-        res.EnsureSuccessStatusCode();
-        return await res.Content.ReadAsStringAsync(ct);
-    }
-
-    private static List<object> ParseResults(string html, int max)
-    {
-
-        var links = ResultLinkRegex().Matches(html);
-        var snippets = SnippetRegex().Matches(html);
-        if (links.Count == 0 && (html.Contains("anomaly") || html.Contains("challenge")))
-            throw new InvalidOperationException("搜尋引擎暫時限制了查詢，請稍後再試");
-
-        var results = new List<object>();
-        for (var i = 0; i < links.Count && results.Count < max; i++)
-        {
-            var url = RealUrl(WebUtility.HtmlDecode(links[i].Groups[1].Value));
-            if (url is null || url.Contains("duckduckgo.com/y.js")) continue; // 廣告
-            results.Add(new
-            {
-                title = CleanInline(links[i].Groups[2].Value),
-                url,
-                snippet = i < snippets.Count ? CleanInline(snippets[i].Groups[1].Value) : ""
-            });
-        }
-        return results;
-    }
-
     public async Task<object> FetchAsync(Uri uri, int maxChars, CancellationToken ct)
     {
+        // Google 新聞的轉址頁要 JavaScript 才會跳到原文，抓回來只有一堆程式碼
+        if (uri.Host.Equals("news.google.com", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("這是 Google 新聞的轉址連結，讀不到內文；請用新聞標題再搜尋一次，或直接讀取那家媒體的網站");
         var client = factory.CreateClient("web");
         using var res = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
         res.EnsureSuccessStatusCode();
